@@ -1,0 +1,52 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build both CPUs
+    runs-on: ubuntu-latest
+    env:
+      OPEN_MPC_REV: 186718df51cddce58b607988171bd2dce3bb2ae5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mpc-ci-deps/open-mpc/.git
+          key: open-mpc-git-${{ env.OPEN_MPC_REV }}
+
+      - name: Check out Open MPC build tools
+        shell: bash
+        run: |
+          open_mpc="$RUNNER_TEMP/mpc-ci-deps/open-mpc"
+          mkdir -p "$open_mpc"
+          git -C "$open_mpc" init --quiet
+          if ! git -C "$open_mpc" cat-file -e "$OPEN_MPC_REV^{commit}" 2>/dev/null; then
+            git -C "$open_mpc" fetch --depth=1 --no-tags https://github.com/open-mpc/mpc-vst-plugins.git "$OPEN_MPC_REV"
+          fi
+          git -C "$open_mpc" checkout --quiet --force --detach "$OPEN_MPC_REV"
+          echo "MPC_VST=$open_mpc" >> "$GITHUB_ENV"
+
+      - name: Run recorder tests and the passthrough patch check
+        run: sh test/run.sh
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm,arm64
+
+      - name: Build ARMv7 and AArch64
+        run: sh tools/build.sh

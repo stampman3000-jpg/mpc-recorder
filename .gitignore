@@ -1,0 +1,7 @@
+vst/build/
+dist/
+*.so
+*.o
+*.zip
+*.log
+.DS_Store
