@@ -8,7 +8,7 @@ For the next agent. Stampman3000 is a hobby builder. Explain in plain language, 
 
 Recorder is a stereo insert effect. It is meant to sit on the MPC master bus. The mix passes through untouched, and Arm / Record / Stop write a 24-bit stereo WAV at the session sample rate. The length cap is 5, 10, 20, 30, or 60 minutes (default 10). The take stops itself at the cap, or earlier if the card would drop below a 64 MB margin.
 
-Recorder has passed its first hardware take. The original target is an MPC One (armv7), OS 3.10.x.
+Recorder has passed hardware takes on a Gen 1 MPC One (armv7), OS 3.10.1.12. Gen 2 (aarch64) is packaged and untested on hardware. `tested.json` records the device tests; add a line when a new version or device is tested.
 
 ## Where the code is
 
@@ -64,7 +64,7 @@ Do not create a GitHub remote, push, or cut a release unless Johnny asks. When h
     --skin "vst/build/skin/Stampman3000 - VST - Recorder" \
     --entry vst/build/pluginlist-entry.xml --version X.Y.Z \
     --about "Records the MPC master bus to a 24-bit stereo WAV." \
-    --repo stampman3000-jpg/mpc-tape --license GPL-3.0-only --id recorder \
+    --repo stampman3000-jpg/mpc-recorder --license GPL-3.0-only --id recorder \
     -o dist
 "$MPC_VST/tools/catalog_check.py" dist/Recorder-X.Y.Z-mpc-armv7.zip --catalog
 ```

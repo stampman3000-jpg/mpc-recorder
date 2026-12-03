@@ -1,10 +1,21 @@
 # Recorder
 
+[![CI](https://github.com/stampman3000-jpg/mpc-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/stampman3000-jpg/mpc-recorder/actions/workflows/ci.yml)
+
+![Recorder](screenshots/recorder.png)
+
 A stereo master recorder for Akai MPC standalone. Put it on the main bus as an insert. The mix goes through untouched, and Record writes a 24-bit stereo WAV at the session sample rate.
 
 It is free software under GPL-3.0-only. See `LICENSE`.
 
-Recorder has passed its first hardware take. The build targets MPC OS 3.10.x on 32-bit ARM (MPC One, Live, Live II, X, Force, Key 61) and 64-bit ARM (Gen2).
+The picture is rendered offline from the packaged skin, with the screen in the middle of a take. It is not a photo of the MPC.
+
+## Tested
+
+- Gen 1 MPC One, MPC OS 3.10.1.12, the armv7 zip: loaded as a master insert and took real recordings. See `tested.json`.
+- Gen 2 (aarch64) is built and packaged but has **not** been run on hardware. Reports are welcome.
+- Other Gen 1 machines (Live, Live II, X, Key 61) use the same armv7 build and are untested.
+- Needs MPC OS 3.x. There is no OS 2.x build.
 
 ## What it does
 
@@ -30,7 +41,7 @@ The name looks like `Recorder_20261202-201530.wav`. A second take in the same se
 
 These steps are for an MPC One (32-bit) on OS 3.10, with the card mounted as `/media/EOS_DIGITAL`. They copy the plugin in. They do not restart the MPC. Run them only when you mean to.
 
-From a catalogue zip (`Recorder-1.0.0-mpc-armv7.zip` on a Gen1, `Recorder-1.0.0-mpc-aarch64.zip` on a Gen2):
+Download the zip for your MPC from [Releases](https://github.com/stampman3000-jpg/mpc-recorder/releases): `Recorder-1.0.0-mpc-armv7.zip` on a Gen 1 (MPC One, Live, Live II, X, Key 61, Force) or `Recorder-1.0.0-mpc-aarch64.zip` on a Gen 2. You can also install it from the Open MPC Plugin Manager.
 
 1. Unzip it. The plugin folder is `portable/Stampman3000 - VST - Recorder`.
 2. Copy that folder to `VST2 Plugins` at the root of the SD card, USB stick, or internal drive.
@@ -90,7 +101,7 @@ Pack a zip the catalogue tools understand (this does not upload anything):
   --skin "vst/build/skin/Stampman3000 - VST - Recorder" \
   --entry vst/build/pluginlist-entry.xml --version 1.0.0 \
   --about "Records the MPC master bus to a 24-bit stereo WAV." \
-  --repo stampman3000-jpg/mpc-tape --license GPL-3.0-only --id recorder \
+  --repo stampman3000-jpg/mpc-recorder --license GPL-3.0-only --id recorder \
   -o dist
 ```
 
