@@ -8,7 +8,7 @@ For the next agent. Stampman3000 is a hobby builder. Explain in plain language, 
 
 Recorder is a stereo insert effect. It is meant to sit on the MPC master bus. The mix passes through untouched, and Arm / Record / Stop write a 24-bit stereo WAV at the session sample rate. The length cap is 5, 10, 20, 30, or 60 minutes (default 10). The take stops itself at the cap, or earlier if the card would drop below a 64 MB margin.
 
-It has not been heard on hardware yet. The first listen is an MPC One (armv7), OS 3.10.x.
+Recorder has passed its first hardware take. The original target is an MPC One (armv7), OS 3.10.x.
 
 ## Where the code is
 
@@ -17,6 +17,7 @@ It has not been heard on hardware yet. The first listen is an MPC One (armv7), O
 - `src/engine.c` is the open-mpc engine. `process()` only copies int16 and does not record. The real audio path is `mpc_tape_listen()` in `recorder.c`.
 - `tools/passthrough_wrap.py` copies `wrapper/vst2_wrap.c` from the open-mpc checkout and inserts the float copy. The stock effect wrapper quantises the bus to 16-bit. Do not ship a binary built from the unpatched wrapper. `strings recorder.so` must contain `recorder-float-passthrough`.
 - `vst/` is the description `tools/build_port.sh` reads: `vst.json`, `params.json`, `params.lock`, `layout.conf`. The wrapper source stays in the open-mpc checkout. `vst/build/` is compiler output, including the patched wrapper, and is not committed.
+- `vst/skin_post.py` draws the Bench faceplate and sprites and groups the five Max Length buttons as one focus stop. Open MPC runs it after generating the layout and Q-Link maps. The state word, clocks, and status line use native Value labels.
 - Parameter 0 is `pad`. The MPC host slams parameter 0 to the end of its range and back on insert and on STOP. `pad` ignores that. Do not put Length at index 0, and do not reorder `params.lock`.
 - `test/recorder_test.c` checks the minute table, the free-space rules, header rewrites, the cap, a card that fills up mid-take, and a writer that falls behind. `test/run.sh` also checks that the passthrough patch still matches this open-mpc wrapper.
 

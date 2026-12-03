@@ -4,13 +4,13 @@ A stereo master recorder for Akai MPC standalone. Put it on the main bus as an i
 
 It is free software under GPL-3.0-only. See `LICENSE`.
 
-Not heard on hardware yet. The build targets MPC OS 3.10.x: 32-bit ARM (MPC One, Live, Live II, X, Force, Key 61) and 64-bit ARM (Gen2).
+Recorder has passed its first hardware take. The build targets MPC OS 3.10.x on 32-bit ARM (MPC One, Live, Live II, X, Force, Key 61) and 64-bit ARM (Gen2).
 
 ## What it does
 
 - Passes audio through with no gain, no filter, and no added delay. The open-mpc effect wrapper normally turns a bus into 16-bit on the way through. This build does not. It copies the host's floats and leaves them alone.
-- **Arm**, **Record**, and **Stop** on the screen and on the first four Q-links. The big word is **READY**, **ARMED**, **REC**, **SAVED**, or **ERROR**. Under it: elapsed time, time left, and a line that says where the file is or why it stopped.
-- **Length** is 5, 10, 20, 30, or 60 minutes. It starts on 10. The time-left clock counts down, and the take stops itself on the last sample.
+- **Max Length**, **Arm**, **Record**, and **Stop** are on the screen and on the first Q-Link column. The big word is **READY**, **ARMED**, **REC**, **SAVED**, or **ERROR**. The display shows elapsed time, time left, and a line that says where the file is or why it stopped.
+- **Max Length** is 5, 10, 20, 30, or 60 minutes. It starts on 10. The time-left clock counts down, and the take stops itself on the last sample.
 - Before Record, it checks the card. If the whole take plus 64 MB would not fit, it stays stopped and the line says how many MB it needs and how many are free.
 - While it is rolling, it stops before the free space falls through that 64 MB margin. The file already written is closed properly.
 - If the card cannot keep up, it stops and says **Disk too slow** instead of holding up the mix. The ring is about six seconds.
@@ -20,7 +20,7 @@ Record does nothing until Arm is on. Stop closes the file and drops Arm, so the 
 
 ## Where the file goes
 
-On the same drive this copy of Recorder was loaded from, in a folder named `Recorder`. That sits next to Tributary's `Tributary Captures` folder, not inside it. The line under the clocks is the full path. The folder is created when you press Record.
+On the same drive this copy of Recorder was loaded from, in a folder named `Recorder`. That sits beside Tributary's `Tributary Captures` folder. The status line shows the folder before and during a take, then shows the WAV filename after a normal stop. The folder is created when you press Record.
 
 If that drive is not there, the line says **not plugged in** and Record will not start.
 
@@ -60,7 +60,7 @@ A new line needs one MPC restart. A Gen2 line is the same, in `pluginList-arm-64
 
 Q-links, first column, top to bottom:
 
-1. **Length** — 5, 10, 20, 30, 60 min. Starts on 10. It does not move during a take.
+1. **Max Length** — tap a position on the scale or turn the Q-Link to choose 5, 10, 20, 30, or 60 min. Starts on 10. The cap holds for the duration of the take.
 2. **Arm** — turns the deck on. Nothing is written yet.
 3. **Record** — starts the file. If Arm is off, the line says **Arm first**.
 4. **Stop** — closes the file.
