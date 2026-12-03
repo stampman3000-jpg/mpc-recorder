@@ -288,9 +288,9 @@ static void test_space_refuse(const char *dir) {
     freeb = file + margin - 1;
     rec_test_set_free(r, freeb);
     check(rec_arm(r, 1) == 1, "arm before a short card");
-    check(rec_record(r) == -1, "short card refuses to start");
+    check(rec_record(r) == 0, "record request hands off to writer without blocking");
+    check(rec_wait(r, 3000) == REC_MODE_ERROR, "short card refuses to start and goes to ERROR");
     check(rec_note(r) == REC_NOTE_SPACE, "the note is low space");
-    check(rec_mode(r) == REC_MODE_ERROR, "screen goes to ERROR");
     check(rec_get_param(r, "message", msg, sizeof msg) > 0 && strstr(msg, "Need") && strstr(msg, "MB free"),
           "the message says how much space is needed");
     check(wav_count(dir) == 0, "a refused take leaves no wav");
@@ -386,6 +386,59 @@ static void test_two_files(const char *dir) {
     rec_destroy(r);
 }
 
+static void test_destroy_mid_take(const char *dir) {
+    rec_t *r = make_rec(dir);
+    char path[512];
+    uint8_t *data = NULL;
+    uint32_t frames = 0;
+    int seq = 0;
+    check(r != NULL, "mid-take destroy recorder starts");
+    if (!r) return;
+    rec_test_set_cap_frames(r, 100000);
+    check(rec_arm(r, 1) == 1 && rec_record(r) == 0, "mid-take destroy starts");
+    check(push_n(r, 256, &seq, 1), "push audio before destroy");
+    rec_destroy(r);
+    check(only_wav(dir, path, sizeof path) == 0, "destroy mid-take leaves one wav");
+    check(load_wav(path, 44100, &data, &frames) == 0 && frames == 256, "destroy mid-take finalises the header");
+    free(data);
+}
+
+static void test_rate_change_mid_take(const char *dir) {
+    rec_t *r = make_rec(dir);
+    char path[512];
+    uint8_t *data = NULL;
+    uint32_t frames = 0;
+    float L[128], R[128];
+    int seq = 0;
+    check(r != NULL, "rate-change recorder starts");
+    if (!r) return;
+    rec_test_set_cap_frames(r, 100000);
+    check(rec_arm(r, 1) == 1 && rec_record(r) == 0, "rate-change take starts at 44.1 kHz");
+    check(push_n(r, 128, &seq, 1), "push 128 frames at 44.1 kHz");
+    for (int i = 0; i < 128; i++) { L[i] = 0.25f; R[i] = -0.25f; }
+    rec_listen(r, L, R, 128, 48000);
+    check(rec_wait(r, 3000) == REC_MODE_SAVED, "sample rate change stops the take cleanly");
+    check(only_wav(dir, path, sizeof path) == 0, "rate-change leaves one wav");
+    check(load_wav(path, 44100, &data, &frames) == 0 && frames == 128, "saved wav kept original 44.1 kHz rate and frames");
+    free(data);
+    rec_destroy(r);
+}
+
+static void test_stop_before_audio(const char *dir) {
+    rec_t *r = make_rec(dir);
+    check(r != NULL, "empty-stop recorder starts");
+    if (!r) return;
+    rec_test_hold_writer(r, 1);
+    sleep_ms(15);
+    check(rec_arm(r, 1) == 1 && rec_record(r) == 0, "record returns without waiting for writer");
+    rec_stop(r);
+    rec_test_hold_writer(r, 0);
+    check(rec_wait(r, 3000) == REC_MODE_IDLE, "stopping before audio returns to IDLE");
+    check(rec_note(r) == REC_NOTE_EMPTY, "empty stop note");
+    check(wav_count(dir) == 0, "stopping before audio creates no wav");
+    rec_destroy(r);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/recorder-test-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -415,6 +468,15 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/two", dir);
     mkdir(sub, 0755);
     test_two_files(sub);
+    snprintf(sub, sizeof sub, "%s/destroy", dir);
+    mkdir(sub, 0755);
+    test_destroy_mid_take(sub);
+    snprintf(sub, sizeof sub, "%s/rate", dir);
+    mkdir(sub, 0755);
+    test_rate_change_mid_take(sub);
+    snprintf(sub, sizeof sub, "%s/empty", dir);
+    mkdir(sub, 0755);
+    test_stop_before_audio(sub);
     {
         char cmd[512];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);

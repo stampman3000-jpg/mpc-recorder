@@ -13,6 +13,7 @@
 
 #define REC_RING_FRAMES 262144u
 #define REC_MARGIN_BYTES (64LL * 1024 * 1024)
+#define REC_MAX_WAV_FRAMES ((0xffffffffu - 36u) / 6u)
 
 enum {
     REC_MODE_IDLE = 0,
@@ -78,6 +79,7 @@ void rec_stop(rec_t *r);
 /* Audio thread. Reads the floats and does not write them. No file, no lock. */
 void rec_listen(rec_t *r, const float *left, const float *right, int frames, int rate);
 void mpc_tape_listen(void *inst, const float *left, const float *right, int frames, int rate);
+void mpc_tape_set_rate(void *inst, int rate);
 
 void rec_set_param(void *inst, const char *key, const char *val);
 int rec_get_param(void *inst, const char *key, char *buf, int n);

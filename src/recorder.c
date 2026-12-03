@@ -18,8 +18,11 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +53,9 @@ struct rec {
     atomic_int len_index;
     atomic_int len_used;
     atomic_int rate_now;
+    atomic_int rec_rate;
+    atomic_int in_audio;
+    atomic_int need_open;
     atomic_uint taken;
     atomic_uint cap_frames;
     atomic_uint committed;
@@ -62,7 +68,8 @@ struct rec {
     unsigned test_cap;
     unsigned header_every;
     unsigned ring_cap;
-    int rec_rate;
+    unsigned open_cap;
+    int open_rate;
     int out_rate;
     unsigned every;
     unsigned last_header;
@@ -144,6 +151,7 @@ static void wr32(uint8_t *p, uint32_t v) {
 }
 
 void rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames) {
+    if (frames > REC_MAX_WAV_FRAMES) frames = REC_MAX_WAV_FRAMES;
     uint32_t data = frames * 6u;
     uint32_t byterate = rate * 6u;
     memset(hdr, 0, 44);
@@ -171,7 +179,7 @@ int rec_wav_check(const uint8_t hdr[44], uint32_t expect_rate, uint32_t *frames)
     data = rd32(hdr + 40);
     byterate = rd32(hdr + 28);
     if (expect_rate && rate != expect_rate) return -1;
-    if (data % 6u) return -1;
+    if (data % 6u || data > 0xffffffffu - 36u) return -1;
     if (rd32(hdr + 4) != 36u + data) return -1;
     if (byterate != rate * 6u) return -1;
     if (frames) *frames = data / 6u;
@@ -190,9 +198,10 @@ static int32_t f_to_s24(float x) {
 }
 
 static void put24(uint8_t *d, int32_t s) {
-    d[0] = (uint8_t)s;
-    d[1] = (uint8_t)(s >> 8);
-    d[2] = (uint8_t)(s >> 16);
+    uint32_t u = (uint32_t)s;
+    d[0] = (uint8_t)u;
+    d[1] = (uint8_t)(u >> 8);
+    d[2] = (uint8_t)(u >> 16);
 }
 
 void rec_pack_frame(uint8_t dst[6], float left, float right) {
@@ -217,24 +226,31 @@ static void bump(rec_t *r) {
     atomic_fetch_add_explicit(&r->rev, 1u, memory_order_release);
 }
 
-static void set_text(rec_t *r, const char *s) {
-    pthread_mutex_lock(&r->mu);
-    atomic_fetch_add_explicit(&r->text_seq, 1u, memory_order_acq_rel);
+static void set_text_locked(rec_t *r, const char *s) {
+    atomic_fetch_add_explicit(&r->text_seq, 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
     snprintf(r->text, sizeof r->text, "%s", s ? s : "");
     atomic_fetch_add_explicit(&r->text_seq, 1u, memory_order_release);
-    pthread_mutex_unlock(&r->mu);
 }
 
 static void copy_text(const rec_t *r, char *buf, int n) {
+    char tmp[sizeof r->text];
     int i;
     if (!buf || n < 2) return;
     for (i = 0; i < 8; i++) {
         unsigned a = atomic_load_explicit(&r->text_seq, memory_order_acquire);
         if (a & 1u) continue;
-        snprintf(buf, (size_t)n, "%s", r->text);
-        if (atomic_load_explicit(&r->text_seq, memory_order_acquire) == a) return;
+        memcpy(tmp, r->text, sizeof tmp);
+        tmp[sizeof tmp - 1] = '\0';
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&r->text_seq, memory_order_relaxed) == a) {
+            snprintf(buf, (size_t)n, "%s", tmp);
+            return;
+        }
     }
-    snprintf(buf, (size_t)n, "%s", r->text);
+    memcpy(tmp, r->text, sizeof tmp);
+    tmp[sizeof tmp - 1] = '\0';
+    snprintf(buf, (size_t)n, "%s", tmp);
 }
 
 static void cfg_lock(rec_t *r, long long *fake, long long *margin) {
@@ -301,9 +317,16 @@ static int media_root(char *out, size_t n) {
 /* Strip the plugin folder back to the card root. Same rules as Tributary. */
 void rec_set_drive(rec_t *r, const char *data_dir) {
     if (!r) return;
-    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) return;
+    pthread_mutex_lock(&r->mu);
+    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) {
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
     r->drive[0] = '\0';
-    if (!data_dir || !data_dir[0]) return;
+    if (!data_dir || !data_dir[0]) {
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
     snprintf(r->drive, sizeof r->drive, "%s", data_dir);
     for (int hop = 0; hop < 6; hop++) {
         size_t n = strlen(r->drive);
@@ -323,17 +346,18 @@ void rec_set_drive(rec_t *r, const char *data_dir) {
         if (!strip) break;
         *sl = '\0';
     }
+    pthread_mutex_unlock(&r->mu);
 }
 
-static int resolve_dir(const rec_t *r, char *out, size_t n) {
+static int resolve_dir_from(const char *override, const char *drive, char *out, size_t n) {
     char root[REC_PATH];
-    if (r->override[0]) {
-        snprintf(out, n, "%s", r->override);
+    if (override && override[0]) {
+        snprintf(out, n, "%s", override);
         return 0;
     }
     /* Same card Tributary uses for "Tributary Captures", sibling folder. */
-    if (r->drive[0]) {
-        join_path(out, n, r->drive, "Recorder");
+    if (drive && drive[0]) {
+        join_path(out, n, drive, "Recorder");
         return 0;
     }
     if (media_root(root, sizeof root) == 0) {
@@ -347,25 +371,54 @@ static int resolve_dir(const rec_t *r, char *out, size_t n) {
     return -1;
 }
 
-static void show_folder(rec_t *r) {
-    char dir[REC_PATH];
-    if (resolve_dir(r, dir, sizeof dir) != 0) {
+static void show_folder_resolve(rec_t *r) {
+    char override[REC_PATH], drive[REC_PATH], dir[REC_PATH];
+    pthread_mutex_lock(&r->mu);
+    snprintf(override, sizeof override, "%s", r->override);
+    snprintf(drive, sizeof drive, "%s", r->drive);
+    pthread_mutex_unlock(&r->mu);
+    if (resolve_dir_from(override, drive, dir, sizeof dir) != 0) {
+        pthread_mutex_lock(&r->mu);
+        r->folder[0] = '\0';
         atomic_store_explicit(&r->note, REC_NOTE_PLUG, memory_order_relaxed);
-        set_text(r, "not plugged in");
+        set_text_locked(r, "not plugged in");
+        pthread_mutex_unlock(&r->mu);
         return;
     }
+    pthread_mutex_lock(&r->mu);
     snprintf(r->folder, sizeof r->folder, "%s", dir);
     atomic_store_explicit(&r->note, REC_NOTE_FOLDER, memory_order_relaxed);
-    set_text(r, r->folder);
+    set_text_locked(r, r->folder);
+    pthread_mutex_unlock(&r->mu);
+}
+
+/* Zero-syscall folder display for UI-thread calls under the wrapper lock. */
+static void show_folder_cached_locked(rec_t *r) {
+    if (r->override[0]) {
+        snprintf(r->folder, sizeof r->folder, "%s", r->override);
+    } else if (r->drive[0]) {
+        join_path(r->folder, sizeof r->folder, r->drive, "Recorder");
+    }
+    if (r->folder[0]) {
+        atomic_store_explicit(&r->note, REC_NOTE_FOLDER, memory_order_relaxed);
+        set_text_locked(r, r->folder);
+    } else {
+        atomic_store_explicit(&r->note, REC_NOTE_PLUG, memory_order_relaxed);
+        set_text_locked(r, "not plugged in");
+    }
 }
 
 static long long free_bytes(rec_t *r, const char *path) {
     long long fake;
     struct statvfs v;
+    unsigned long blk;
     cfg_lock(r, &fake, NULL);
     if (fake >= 0) return fake;
     if (!path || statvfs(path, &v) != 0) return -1;
-    return (long long)v.f_bavail * (long long)v.f_frsize;
+    blk = v.f_frsize ? v.f_frsize : v.f_bsize;
+    if (!blk) return -1;
+    if ((uint64_t)v.f_bavail > (uint64_t)LLONG_MAX / (uint64_t)blk) return LLONG_MAX;
+    return (long long)((uint64_t)v.f_bavail * (uint64_t)blk);
 }
 
 static unsigned ring_mask(const rec_t *r) { return r->ring_cap - 1u; }
@@ -423,6 +476,137 @@ static int write_some(rec_t *r, unsigned n) {
     r->wrote += n;
     atomic_store_explicit(&r->committed, r->wrote, memory_order_release);
     atomic_store_explicit(&r->rpos, rd + n, memory_order_release);
+    return 0;
+}
+
+static void ask_stop(rec_t *r, int why) {
+    int expected = WHY_NONE;
+    atomic_compare_exchange_strong_explicit(&r->why, &expected, why,
+        memory_order_acq_rel, memory_order_relaxed);
+    atomic_store_explicit(&r->stopping, 1, memory_order_seq_cst);
+}
+
+static void sleep_ms_tiny(int ms) {
+    struct timespec ts = { 0, (long)ms * 1000L * 1000L };
+    nanosleep(&ts, NULL);
+}
+
+static void wait_audio_idle(rec_t *r) {
+    while (atomic_load_explicit(&r->in_audio, memory_order_seq_cst) > 0)
+        sleep_ms_tiny(1);
+}
+
+static int pick_and_open(const char *dir, char *path, size_t n, FILE **out_f) {
+    time_t now = time(NULL);
+    struct tm tm;
+    char stamp[32];
+    size_t dl = strlen(dir);
+    localtime_r(&now, &tm);
+    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+    for (int i = 0; i < 1000; i++) {
+        char leaf[64];
+        int fd;
+        int nw = i == 0
+            ? snprintf(leaf, sizeof leaf, "Recorder_%s.wav", stamp)
+            : snprintf(leaf, sizeof leaf, "Recorder_%s-%d.wav", stamp, i + 1);
+        if (nw < 1 || nw >= (int)sizeof leaf || dl + 1u + (size_t)nw >= n) return -1;
+        memcpy(path, dir, dl);
+        path[dl] = '/';
+        memcpy(path + dl + 1, leaf, (size_t)nw + 1u);
+        fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) {
+            FILE *f = fdopen(fd, "wb+");
+            if (!f) {
+                close(fd);
+                unlink(path);
+                return -1;
+            }
+            *out_f = f;
+            return 0;
+        }
+        if (errno != EEXIST) return -1;
+    }
+    return -1;
+}
+
+static void fail_open(rec_t *r, int note, const char *msg) {
+    ask_stop(r, WHY_DISK);
+    wait_audio_idle(r);
+    pthread_mutex_lock(&r->mu);
+    atomic_store_explicit(&r->need_open, 0, memory_order_relaxed);
+    atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
+    atomic_store_explicit(&r->note, note, memory_order_relaxed);
+    set_text_locked(r, msg);
+    atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
+    bump(r);
+    pthread_mutex_unlock(&r->mu);
+}
+
+static int open_take(rec_t *r) {
+    char override[REC_PATH], drive[REC_PATH], dir[REC_PATH], path[REC_PATH];
+    char msg[128];
+    unsigned cap, header_every;
+    int rate, space;
+    long long fileb, margin, freeb;
+    FILE *f = NULL;
+
+    pthread_mutex_lock(&r->mu);
+    snprintf(override, sizeof override, "%s", r->override);
+    snprintf(drive, sizeof drive, "%s", r->drive);
+    cap = r->open_cap;
+    rate = r->open_rate;
+    header_every = r->header_every;
+    margin = r->margin;
+    pthread_mutex_unlock(&r->mu);
+
+    if (resolve_dir_from(override, drive, dir, sizeof dir) != 0) {
+        fail_open(r, REC_NOTE_PLUG, "not plugged in");
+        return -1;
+    }
+    if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+        fail_open(r, REC_NOTE_NOFOLDER, "No folder");
+        return -1;
+    }
+    fileb = rec_file_bytes((long long)cap);
+    freeb = free_bytes(r, dir);
+    space = rec_space_for_start(freeb, fileb, margin);
+    if (space != REC_SPACE_OK) {
+        if (space == REC_SPACE_UNKNOWN) {
+            fail_open(r, REC_NOTE_CHECK, "Cannot check free space");
+        } else {
+            rec_format_need(msg, (int)sizeof msg, fileb, margin, freeb);
+            fail_open(r, REC_NOTE_SPACE, msg);
+        }
+        return -1;
+    }
+    if (pick_and_open(dir, path, sizeof path, &f) != 0) {
+        fail_open(r, REC_NOTE_DISK, "Could not write");
+        return -1;
+    }
+    if (rec_update_wav(f, (uint32_t)rate, 0) != 0) {
+        fclose(f);
+        unlink(path);
+        fail_open(r, REC_NOTE_DISK, "Could not write");
+        return -1;
+    }
+
+    r->out = f;
+    r->out_rate = rate;
+    r->every = header_every ? header_every : (unsigned)rate;
+    if (r->every < 1) r->every = 1;
+    r->last_header = 0;
+    r->wrote = 0;
+    snprintf(r->file, sizeof r->file, "%s", path);
+
+    pthread_mutex_lock(&r->mu);
+    snprintf(r->folder, sizeof r->folder, "%s", dir);
+    atomic_store_explicit(&r->need_open, 0, memory_order_release);
+    if (atomic_load_explicit(&r->mode, memory_order_relaxed) == REC_MODE_REC) {
+        atomic_store_explicit(&r->note, REC_NOTE_FOLDER, memory_order_relaxed);
+        set_text_locked(r, r->folder);
+        bump(r);
+    }
+    pthread_mutex_unlock(&r->mu);
     return 0;
 }
 
@@ -485,97 +669,105 @@ static void finish(rec_t *r, int why) {
         note = REC_NOTE_SAVED;
         snprintf(msg, sizeof msg, "%s", base_buf);
     }
+    r->file[0] = '\0';
+    r->wrote = 0;
+    pthread_mutex_lock(&r->mu);
     atomic_store_explicit(&r->armed, 0, memory_order_relaxed);
     atomic_store_explicit(&r->note, note, memory_order_relaxed);
+    atomic_store_explicit(&r->need_open, 0, memory_order_relaxed);
     atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
-    set_text(r, msg);
+    set_text_locked(r, msg);
     atomic_store_explicit(&r->mode, mode, memory_order_release);
     bump(r);
+    pthread_mutex_unlock(&r->mu);
 }
 
 static void *writer_main(void *arg) {
     rec_t *r = arg;
-    int quiet = 0;
+    int space_ticks = 0;
 #if defined(__linux__)
     pthread_setname_np(pthread_self(), "rec-writer");
 #elif defined(__APPLE__)
     pthread_setname_np("rec-writer");
 #endif
     for (;;) {
-        int mode, why, stop;
+        int mode, quit, why, stop;
         unsigned n;
         long long margin;
-        if (atomic_load_explicit(&r->quit, memory_order_acquire)
-            && atomic_load_explicit(&r->mode, memory_order_acquire) != REC_MODE_REC)
-            break;
-        if (atomic_load_explicit(&r->hold, memory_order_acquire)
-            && !atomic_load_explicit(&r->quit, memory_order_acquire)) {
-            struct timespec ts = { 0, 2 * 1000 * 1000 };
-            nanosleep(&ts, NULL);
-            continue;
-        }
+        quit = atomic_load_explicit(&r->quit, memory_order_acquire);
         mode = atomic_load_explicit(&r->mode, memory_order_acquire);
-        if (mode != REC_MODE_REC || !r->out) {
-            quiet = 0;
-            if (atomic_load_explicit(&r->quit, memory_order_acquire)) break;
-            {
-                struct timespec ts = { 0, 2 * 1000 * 1000 };
-                nanosleep(&ts, NULL);
-            }
+        if (quit && mode != REC_MODE_REC) break;
+        if (atomic_load_explicit(&r->hold, memory_order_acquire) && !quit) {
+            sleep_ms_tiny(2);
             continue;
         }
-        stop = atomic_load_explicit(&r->stopping, memory_order_acquire);
-        if (atomic_load_explicit(&r->quit, memory_order_acquire) && !stop) {
-            atomic_store_explicit(&r->why, WHY_USER, memory_order_relaxed);
-            atomic_store_explicit(&r->stopping, 1, memory_order_release);
-            stop = 1;
+        if (mode != REC_MODE_REC) {
+            space_ticks = 0;
+            if (quit) break;
+            sleep_ms_tiny(2);
+            continue;
         }
+        if (quit) ask_stop(r, WHY_USER);
+        if (atomic_load_explicit(&r->need_open, memory_order_acquire)) {
+            stop = atomic_load_explicit(&r->stopping, memory_order_seq_cst);
+            if (stop) {
+                if (atomic_load_explicit(&r->in_audio, memory_order_seq_cst) > 0) {
+                    sleep_ms_tiny(1);
+                    continue;
+                }
+                if (ring_used(r) == 0) {
+                    why = atomic_load_explicit(&r->why, memory_order_acquire);
+                    finish(r, why ? why : WHY_USER);
+                    continue;
+                }
+            }
+            if (open_take(r) != 0) continue;
+        }
+        if (!r->out) {
+            sleep_ms_tiny(2);
+            continue;
+        }
+        stop = atomic_load_explicit(&r->stopping, memory_order_seq_cst);
         if (stop) {
-            why = atomic_load_explicit(&r->why, memory_order_relaxed);
+            if (atomic_load_explicit(&r->in_audio, memory_order_seq_cst) > 0) {
+                sleep_ms_tiny(1);
+                continue;
+            }
+            why = atomic_load_explicit(&r->why, memory_order_acquire);
             if (why == WHY_SPACE || why == WHY_DISK) {
                 finish(r, why);
-                quiet = 0;
                 continue;
             }
             n = ring_used(r);
             if (n) {
                 if (n > REC_CHUNK) n = REC_CHUNK;
                 if (write_some(r, n) != 0) finish(r, WHY_DISK);
-                quiet = 0;
-                continue;
-            }
-            if (++quiet < 8) {
-                struct timespec ts = { 0, 5 * 1000 * 1000 };
-                nanosleep(&ts, NULL);
                 continue;
             }
             finish(r, why ? why : WHY_USER);
-            quiet = 0;
-            continue;
-        }
-        quiet = 0;
-        cfg_lock(r, NULL, &margin);
-        if (rec_space_should_stop(free_bytes(r, r->folder), margin, (long long)REC_CHUNK * 6)) {
-            atomic_store_explicit(&r->why, WHY_SPACE, memory_order_relaxed);
-            atomic_store_explicit(&r->stopping, 1, memory_order_release);
             continue;
         }
         n = ring_used(r);
+        if (n || ++space_ticks >= 25) {
+            space_ticks = 0;
+            cfg_lock(r, NULL, &margin);
+            if (rec_space_should_stop(free_bytes(r, r->folder), margin, (long long)REC_CHUNK * 6)) {
+                ask_stop(r, WHY_SPACE);
+                continue;
+            }
+        }
         if (!n) {
-            struct timespec ts = { 0, 2 * 1000 * 1000 };
-            nanosleep(&ts, NULL);
+            sleep_ms_tiny(2);
             continue;
         }
         if (n > REC_CHUNK) n = REC_CHUNK;
         if (write_some(r, n) != 0) {
-            atomic_store_explicit(&r->why, WHY_DISK, memory_order_relaxed);
-            atomic_store_explicit(&r->stopping, 1, memory_order_release);
+            ask_stop(r, WHY_DISK);
             continue;
         }
         if (r->wrote - r->last_header >= r->every) {
             if (rec_update_wav(r->out, (uint32_t)r->out_rate, r->wrote) != 0) {
-                atomic_store_explicit(&r->why, WHY_DISK, memory_order_relaxed);
-                atomic_store_explicit(&r->stopping, 1, memory_order_release);
+                ask_stop(r, WHY_DISK);
             } else {
                 r->last_header = r->wrote;
             }
@@ -585,9 +777,20 @@ static void *writer_main(void *arg) {
 }
 
 static int ensure_thread(rec_t *r) {
+    pthread_attr_t ta;
+    struct sched_param sp;
+    int rc;
     if (r->thread_on) return 0;
     atomic_store_explicit(&r->quit, 0, memory_order_relaxed);
-    if (pthread_create(&r->thread, NULL, writer_main, r) != 0) return -1;
+    memset(&sp, 0, sizeof sp);
+    pthread_attr_init(&ta);
+    pthread_attr_setinheritsched(&ta, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&ta, SCHED_OTHER);
+    pthread_attr_setschedparam(&ta, &sp);
+    rc = pthread_create(&r->thread, &ta, writer_main, r);
+    pthread_attr_destroy(&ta);
+    if (rc != 0) rc = pthread_create(&r->thread, NULL, writer_main, r);
+    if (rc != 0) return -1;
     r->thread_on = 1;
     return 0;
 }
@@ -612,7 +815,7 @@ rec_t *rec_create(const char *data_dir) {
     atomic_store_explicit(&r->rate_now, 44100, memory_order_relaxed);
     atomic_store_explicit(&r->mode, REC_MODE_IDLE, memory_order_relaxed);
     rec_set_drive(r, data_dir);
-    show_folder(r);
+    show_folder_resolve(r);
     if (ensure_thread(r) != 0) {
         free(r->ring);
         pthread_mutex_destroy(&r->mu);
@@ -626,7 +829,7 @@ void rec_destroy(rec_t *r) {
     if (!r) return;
     atomic_store_explicit(&r->hold, 0, memory_order_release);
     if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC)
-        atomic_store_explicit(&r->stopping, 1, memory_order_release);
+        ask_stop(r, WHY_USER);
     atomic_store_explicit(&r->quit, 1, memory_order_release);
     if (r->thread_on) {
         pthread_join(r->thread, NULL);
@@ -643,95 +846,69 @@ void rec_destroy(rec_t *r) {
 
 void rec_set_override(rec_t *r, const char *folder) {
     if (!r) return;
-    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) return;
+    pthread_mutex_lock(&r->mu);
+    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) {
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
     r->override[0] = '\0';
     if (folder) snprintf(r->override, sizeof r->override, "%s", folder);
-    show_folder(r);
+    pthread_mutex_unlock(&r->mu);
+    show_folder_resolve(r);
 }
 
 void rec_note_rate(rec_t *r, int rate) {
-    if (!r) return;
-    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) return;
-    atomic_store_explicit(&r->rate_now, sane_rate(rate), memory_order_relaxed);
-}
-
-static void ask_stop(rec_t *r, int why) {
-    int already = atomic_exchange_explicit(&r->stopping, 1, memory_order_acq_rel);
-    if (!already) atomic_store_explicit(&r->why, why, memory_order_relaxed);
+    if (!r || rate < 8000 || rate > 192000) return;
+    atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
+    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) {
+        int cur = atomic_load_explicit(&r->rec_rate, memory_order_relaxed);
+        if (cur >= 8000 && rate != cur) ask_stop(r, WHY_USER);
+    }
 }
 
 int rec_arm(rec_t *r, int on) {
     int mode;
     if (!r) return 0;
+    pthread_mutex_lock(&r->mu);
     mode = atomic_load_explicit(&r->mode, memory_order_acquire);
     if (!on) {
         atomic_store_explicit(&r->armed, 0, memory_order_relaxed);
         if (mode == REC_MODE_REC) ask_stop(r, WHY_USER);
         else {
             atomic_store_explicit(&r->mode, REC_MODE_IDLE, memory_order_release);
-            show_folder(r);
+            show_folder_cached_locked(r);
         }
         bump(r);
+        pthread_mutex_unlock(&r->mu);
         return 0;
     }
-    if (mode == REC_MODE_REC) return 1;
+    if (mode == REC_MODE_REC) {
+        pthread_mutex_unlock(&r->mu);
+        return 1;
+    }
     atomic_store_explicit(&r->armed, 1, memory_order_relaxed);
     atomic_store_explicit(&r->mode, REC_MODE_ARMED, memory_order_release);
-    show_folder(r);
+    show_folder_cached_locked(r);
     bump(r);
+    pthread_mutex_unlock(&r->mu);
     return 1;
 }
 
-static int pick_name(const char *dir, char *path, size_t n) {
-    time_t now = time(NULL);
-    struct tm tm;
-    char stamp[32];
-    size_t dl = strlen(dir);
-    int named = 0;
-    localtime_r(&now, &tm);
-    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
-    for (int i = 0; i < 1000 && !named; i++) {
-        char leaf[64];
-        int nw = i == 0
-            ? snprintf(leaf, sizeof leaf, "Recorder_%s.wav", stamp)
-            : snprintf(leaf, sizeof leaf, "Recorder_%s-%d.wav", stamp, i + 1);
-        if (nw < 1 || nw >= (int)sizeof leaf || dl + 1u + (size_t)nw >= n) return -1;
-        memcpy(path, dir, dl);
-        path[dl] = '/';
-        memcpy(path + dl + 1, leaf, (size_t)nw + 1u);
-        if (access(path, F_OK) != 0) named = 1;
-    }
-    return named ? 0 : -1;
-}
-
 int rec_record(rec_t *r) {
-    char dir[REC_PATH];
-    int rate, minutes, space;
+    int rate, minutes;
     unsigned cap;
-    long long frames, fileb, margin, freeb;
-    char msg[128];
-    FILE *f;
+    long long frames;
     if (!r) return -1;
-    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) return 0;
+    pthread_mutex_lock(&r->mu);
+    if (atomic_load_explicit(&r->mode, memory_order_acquire) == REC_MODE_REC) {
+        pthread_mutex_unlock(&r->mu);
+        return 0;
+    }
     if (!atomic_load_explicit(&r->armed, memory_order_acquire)) {
         atomic_store_explicit(&r->note, REC_NOTE_ARM, memory_order_relaxed);
-        set_text(r, "Arm first");
+        set_text_locked(r, "Arm first");
         bump(r);
-        return -1;
-    }
-    if (resolve_dir(r, dir, sizeof dir) != 0) {
-        atomic_store_explicit(&r->note, REC_NOTE_PLUG, memory_order_relaxed);
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        set_text(r, "not plugged in");
-        bump(r);
-        return -1;
-    }
-    snprintf(r->folder, sizeof r->folder, "%s", dir);
-    if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
-        atomic_store_explicit(&r->note, REC_NOTE_NOFOLDER, memory_order_relaxed);
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        set_text(r, "No folder");
-        bump(r);
+        pthread_mutex_unlock(&r->mu);
         return -1;
     }
     rate = sane_rate(atomic_load_explicit(&r->rate_now, memory_order_relaxed));
@@ -739,63 +916,21 @@ int rec_record(rec_t *r) {
     cap = r->test_cap;
     if (!cap) {
         frames = rec_cap_frames(minutes, rate);
-        if (frames < 1 || frames > 0xffffffffLL) {
+        if (frames < 1 || frames > (long long)REC_MAX_WAV_FRAMES) {
             atomic_store_explicit(&r->note, REC_NOTE_DISK, memory_order_relaxed);
             atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-            set_text(r, "Too long");
+            set_text_locked(r, "Too long");
             bump(r);
+            pthread_mutex_unlock(&r->mu);
             return -1;
         }
         cap = (unsigned)frames;
+    } else if (cap > REC_MAX_WAV_FRAMES) {
+        cap = REC_MAX_WAV_FRAMES;
     }
-    fileb = rec_file_bytes((long long)cap);
-    cfg_lock(r, NULL, &margin);
-    freeb = free_bytes(r, dir);
-    space = rec_space_for_start(freeb, fileb, margin);
-    if (space != REC_SPACE_OK) {
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        if (space == REC_SPACE_UNKNOWN) {
-            atomic_store_explicit(&r->note, REC_NOTE_CHECK, memory_order_relaxed);
-            set_text(r, "Cannot check free space");
-        } else {
-            atomic_store_explicit(&r->note, REC_NOTE_SPACE, memory_order_relaxed);
-            rec_format_need(msg, (int)sizeof msg, fileb, margin, freeb);
-            set_text(r, msg);
-        }
-        bump(r);
-        return -1;
-    }
-    if (pick_name(dir, r->file, sizeof r->file) != 0) {
-        atomic_store_explicit(&r->note, REC_NOTE_DISK, memory_order_relaxed);
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        set_text(r, "Could not write");
-        bump(r);
-        return -1;
-    }
-    f = fopen(r->file, "wb+");
-    if (!f) {
-        atomic_store_explicit(&r->note, REC_NOTE_DISK, memory_order_relaxed);
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        set_text(r, "Could not write");
-        bump(r);
-        return -1;
-    }
-    if (rec_update_wav(f, (uint32_t)rate, 0) != 0) {
-        fclose(f);
-        unlink(r->file);
-        atomic_store_explicit(&r->note, REC_NOTE_DISK, memory_order_relaxed);
-        atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
-        set_text(r, "Could not write");
-        bump(r);
-        return -1;
-    }
-    r->out = f;
-    r->out_rate = rate;
-    r->rec_rate = rate;
-    r->every = r->header_every ? r->header_every : (unsigned)rate;
-    if (r->every < 1) r->every = 1;
-    r->last_header = 0;
-    r->wrote = 0;
+    r->open_cap = cap;
+    r->open_rate = rate;
+    atomic_store_explicit(&r->rec_rate, rate, memory_order_relaxed);
     atomic_store_explicit(&r->wpos, 0, memory_order_relaxed);
     atomic_store_explicit(&r->rpos, 0, memory_order_relaxed);
     atomic_store_explicit(&r->taken, 0, memory_order_relaxed);
@@ -804,40 +939,58 @@ int rec_record(rec_t *r) {
     atomic_store_explicit(&r->len_used, atomic_load_explicit(&r->len_index, memory_order_relaxed), memory_order_relaxed);
     atomic_store_explicit(&r->why, WHY_NONE, memory_order_relaxed);
     atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
-    atomic_store_explicit(&r->note, REC_NOTE_FOLDER, memory_order_relaxed);
-    set_text(r, r->folder);
+    atomic_store_explicit(&r->need_open, 1, memory_order_release);
+    show_folder_cached_locked(r);
     atomic_store_explicit(&r->mode, REC_MODE_REC, memory_order_release);
     bump(r);
+    pthread_mutex_unlock(&r->mu);
     return 0;
 }
 
 void rec_stop(rec_t *r) {
     int mode;
     if (!r) return;
+    pthread_mutex_lock(&r->mu);
     atomic_store_explicit(&r->armed, 0, memory_order_relaxed);
     mode = atomic_load_explicit(&r->mode, memory_order_acquire);
     if (mode == REC_MODE_REC) ask_stop(r, WHY_USER);
     else {
         atomic_store_explicit(&r->mode, REC_MODE_IDLE, memory_order_release);
-        show_folder(r);
+        show_folder_cached_locked(r);
     }
     bump(r);
+    pthread_mutex_unlock(&r->mu);
 }
 
 void rec_listen(rec_t *r, const float *left, const float *right, int frames, int rate) {
     unsigned have, cap, room, space, n, w;
     int hit_cap = 0, hit_slow = 0;
     if (!r || frames < 1) return;
-    rate = sane_rate(rate);
     if (atomic_load_explicit(&r->mode, memory_order_acquire) != REC_MODE_REC) {
-        atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
+        if (rate >= 8000 && rate <= 192000)
+            atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
         return;
     }
-    if (atomic_load_explicit(&r->stopping, memory_order_acquire)) return;
+    atomic_fetch_add_explicit(&r->in_audio, 1, memory_order_seq_cst);
+    if (atomic_load_explicit(&r->mode, memory_order_seq_cst) != REC_MODE_REC
+        || atomic_load_explicit(&r->stopping, memory_order_seq_cst)) {
+        atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
+        return;
+    }
+    if (rate >= 8000 && rate <= 192000) {
+        int cur = atomic_load_explicit(&r->rec_rate, memory_order_relaxed);
+        if (cur >= 8000 && rate != cur) {
+            atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
+            ask_stop(r, WHY_USER);
+            atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
+            return;
+        }
+    }
     have = atomic_load_explicit(&r->taken, memory_order_relaxed);
     cap = atomic_load_explicit(&r->cap_frames, memory_order_relaxed);
     if (have >= cap) {
         ask_stop(r, WHY_CAP);
+        atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
         return;
     }
     room = cap - have;
@@ -871,10 +1024,15 @@ void rec_listen(rec_t *r, const float *left, const float *right, int frames, int
     }
     if (hit_slow) ask_stop(r, WHY_SLOW);
     else if (hit_cap || have + n >= cap) ask_stop(r, WHY_CAP);
+    atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
 }
 
 void mpc_tape_listen(void *inst, const float *left, const float *right, int frames, int rate) {
     rec_listen(inst, left, right, frames, rate);
+}
+
+void mpc_tape_set_rate(void *inst, int rate) {
+    rec_note_rate(inst, rate);
 }
 
 static int key_is(const char *key, const char *name) {
@@ -948,7 +1106,12 @@ int rec_get_param(void *inst, const char *key, char *buf, int n) {
     if (key_is(key, "elapsed") || key_is(key, "left")) {
         taken = atomic_load_explicit(&r->taken, memory_order_relaxed);
         cap = atomic_load_explicit(&r->cap_frames, memory_order_relaxed);
-        rate = r->rec_rate >= 8000 ? r->rec_rate : atomic_load_explicit(&r->rate_now, memory_order_relaxed);
+        if (mode == REC_MODE_REC || mode == REC_MODE_SAVED) {
+            rate = atomic_load_explicit(&r->rec_rate, memory_order_relaxed);
+            if (rate < 8000) rate = atomic_load_explicit(&r->rate_now, memory_order_relaxed);
+        } else {
+            rate = atomic_load_explicit(&r->rate_now, memory_order_relaxed);
+        }
         rate = sane_rate(rate);
         if (key_is(key, "elapsed")) {
             if (mode != REC_MODE_REC && mode != REC_MODE_SAVED) taken = 0;
