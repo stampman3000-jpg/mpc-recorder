@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build both CPUs
+    name: Build and check packages
     runs-on: ubuntu-latest
     env:
       OPEN_MPC_REV: 186718df51cddce58b607988171bd2dce3bb2ae5
@@ -40,6 +40,7 @@ jobs:
           fi
           git -C "$open_mpc" checkout --quiet --force --detach "$OPEN_MPC_REV"
           echo "MPC_VST=$open_mpc" >> "$GITHUB_ENV"
+          echo "OPEN_MPC=$open_mpc" >> "$GITHUB_ENV"
 
       - name: Run recorder tests and the passthrough patch check
         run: sh test/run.sh
@@ -50,3 +51,13 @@ jobs:
 
       - name: Build ARMv7 and AArch64
         run: sh tools/build.sh
+
+      - name: Package catalogue zips and check releases
+        run: python3 tools/ci_release_check.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-mpc-recorder-${{ github.sha }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7

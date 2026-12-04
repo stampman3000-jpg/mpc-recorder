@@ -55,6 +55,8 @@ sh test/run.sh
 
 A real master insert still needs the MPC. The host test does not load the plugin in the official SDK host-sim.
 
+CI runs the host checks and builds both targets before `python3 tools/ci_release_check.py` packages and validates the workflow artifacts.
+
 ## Release
 
 Do not create a GitHub remote, push, or cut a release unless Johnny asks. When he does, catalogue zips go through the open-mpc checkout:
