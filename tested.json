@@ -5,5 +5,12 @@
     "device": "MPC One",
     "firmware": "3.10.1.12",
     "date": "2026-12-03"
+  },
+  {
+    "id": "recorder",
+    "version": "1.1.0",
+    "device": "MPC One",
+    "firmware": "3.10.1.12",
+    "date": "2026-12-05"
   }
 ]

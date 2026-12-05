@@ -12,7 +12,7 @@ The picture shows the Recorder 1.0.0 skin rendered offline during a take.
 
 ## Tested
 
-- Recorder 1.0.0 took recordings on a Gen 1 MPC One (armv7) running MPC OS 3.10.1.12. See `tested.json`. Recorder 1.1.0 is awaiting a hardware pass.
+- Recorder 1.1.0 was tested on a Gen 1 MPC One (armv7) running MPC OS 3.10.1.12: the input meter moves while idle, the 2 HR length reads 120:00, and short 16-bit and 8-bit takes play back. Recorder 1.0.0 was tested there too. See `tested.json`.
 - Gen 2 (aarch64) is built and packaged but has **not** been run on hardware. Reports are welcome.
 - Other Gen 1 machines (Live, Live II, X, Key 61) use the same armv7 build and are untested.
 - Needs MPC OS 3.x. There is no OS 2.x build.
@@ -124,6 +124,6 @@ See the [Recorder 1.1.0 release notes](docs/Recorder-1.1.0.md) for the PCM forma
 
 - Recorder, the MPC port, and the screen: Stampman3000.
 - The folder rules, timestamped file names, WAV header, and peak meter follow Tributary, also by Stampman3000, GPL-3.0-only. Recorder streams takes through a fixed-size ring so long recordings fit in memory. [Tributary](https://github.com/stampman3000-jpg/mpc-tributary)
-- Wrapper, skin tools, and the plugin list: [Open MPC](https://github.com/open-mpc/mpc-vst-plugins).
+- Wrapper, skin tools, and the plugin list: [Open MPC](https://github.com/open-mpc/mpc-vst-plugins), MIT. The compiled plugin includes its VST2 wrapper, so its notice is in [NOTICE.md](NOTICE.md).
 
 ☕ If this saves you time, you can [buy me a coffee](https://paypal.me/johnnybarter1).

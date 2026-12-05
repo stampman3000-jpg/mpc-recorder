@@ -8,4 +8,4 @@ The Arm / Record / Stop flow, `Recorder` folder, 64 MB free-space margin, and bi
 
 Classic WAV has a 4 GiB RIFF size limit. Recorder shows **Too long** if the selected cap and format would exceed it. At 44.1, 48, and 96 kHz, two hours fits in all three formats. At 192 kHz, two hours fits at 8-bit and is refused at 16-bit and 24-bit. WAV is the only output format in 1.1.0. MP3 remains out of scope.
 
-Recorder 1.1.0 has host tests and local catalogue builds for Gen 1 (armv7) and Gen 2 (aarch64) on MPC OS 3.x. A hardware pass is still pending. The hardware log records the 1.0.0 Gen 1 MPC One test.
+Recorder 1.1.0 has host tests and catalogue builds for Gen 1 (armv7) and Gen 2 (aarch64) on MPC OS 3.x. It was tested on a Gen 1 MPC One running MPC OS 3.10.1.12 (5 Dec 2026): the input meter moves while idle, 2 HR shows `120:00`, and short 16-bit and 8-bit takes play back. The Gen 2 build has not been run on hardware.
