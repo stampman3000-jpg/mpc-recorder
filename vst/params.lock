@@ -9,3 +9,7 @@ left
 message
 len_prev
 len_next
+bits
+bits_prev
+bits_next
+meter

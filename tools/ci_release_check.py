@@ -8,7 +8,10 @@ import subprocess
 import sys
 from zipfile import BadZipFile
 
-OPEN_MPC_TOOLS = Path(os.environ["OPEN_MPC"]) / "tools"
+open_mpc = os.environ.get("OPEN_MPC") or os.environ.get("MPC_VST")
+if not open_mpc:
+    raise SystemExit("Set OPEN_MPC or MPC_VST to the Open MPC checkout")
+OPEN_MPC_TOOLS = Path(open_mpc) / "tools"
 REPO = "stampman3000-jpg/mpc-recorder"
 sys.path.insert(0, str(OPEN_MPC_TOOLS))
 from catalog_check import check
@@ -35,7 +38,7 @@ def package_and_check(port, version, arch, so_dir):
         [sys.executable, str(OPEN_MPC_TOOLS / "release.py"),
          "--so", str(build / so_dir / port["so"]), "--skin", str(skin),
          "--entry", str(build / "pluginlist-entry.xml"), "--version", version,
-         "--about", "Records the MPC master bus to a 24-bit stereo WAV.",
+         "--about", "Records the MPC master bus to a stereo WAV in 24, 16, or 8 bits.",
          "--repo", REPO, "--license", "GPL-3.0-only", "--id", "recorder", "-o", "dist"],
         check=True,
     )

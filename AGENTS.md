@@ -6,20 +6,20 @@ For the next agent. Stampman3000 is a hobby builder. Explain in plain language, 
 
 ## What this is
 
-Recorder is a stereo insert effect. It is meant to sit on the MPC master bus. The mix passes through untouched, and Arm / Record / Stop write a 24-bit stereo WAV at the session sample rate. The length cap is 5, 10, 20, 30, or 60 minutes (default 10). The take stops itself at the cap, or earlier if the card would drop below a 64 MB margin.
+Recorder is a stereo insert effect. It is meant to sit on the MPC master bus. The mix passes through untouched, and Arm / Record / Stop write a stereo PCM WAV at the session sample rate. The format is 24-bit by default, with 16-bit and 8-bit options. Max Length is 5, 10, 20, 30, or 60 minutes, or 2 hours. The default is 10 minutes. The take stops at the cap, or earlier if the card would drop below a 64 MB margin. Record refuses a length and format that would exceed the classic WAV 4 GiB limit.
 
-Recorder has passed hardware takes on a Gen 1 MPC One (armv7), OS 3.10.1.12. Gen 2 (aarch64) is packaged and untested on hardware. `tested.json` records the device tests; add a line when a new version or device is tested.
+Recorder 1.0.0 passed hardware takes on a Gen 1 MPC One (armv7), OS 3.10.1.12. Gen 2 (aarch64) is packaged and untested on hardware. Recorder 1.1.0 is awaiting a hardware pass. `tested.json` records completed device tests.
 
 ## Where the code is
 
-- `src/recorder.c` is the recorder. The audio thread only packs floats into a ring. A side thread writes the file in chunks of 2048 frames and rewrites the WAV header about once a second, then fsyncs, so a power cut leaves a file that still plays. The last second can be missing. A full ring (about six seconds at 44.1 kHz, less if a test shrinks it) stops the take with "Disk too slow" rather than blocking the mix.
+- `src/recorder.c` is the recorder. The audio thread measures the input peak on every block and packs the ring only while recording. Length and bit depth lock at Record. A side thread writes up to 2048 frames at a time and rewrites and syncs the WAV header about once a second so a power cut leaves a playable file. The last second can be missing. A full ring (about six seconds at 44.1 kHz, less if a test shrinks it) stops the take with "Disk too slow" while the mix keeps playing.
 - Folder finding, the timestamped name, and the 44-byte header follow Tributary's `src/capture.c`. The folder is `Recorder` on the same card as `Tributary Captures`, beside it, not inside it. Names look like `Recorder_20261202-201530.wav`. A second take in the same second gets `-2`.
 - `src/engine.c` is the open-mpc engine. `process()` only copies int16 and does not record. The real audio path is `mpc_tape_listen()` in `recorder.c`.
 - `tools/passthrough_wrap.py` copies `wrapper/vst2_wrap.c` from the open-mpc checkout and inserts the float copy. The stock effect wrapper quantises the bus to 16-bit. Do not ship a binary built from the unpatched wrapper. `strings recorder.so` must contain `recorder-float-passthrough`.
 - `vst/` is the description `tools/build_port.sh` reads: `vst.json`, `params.json`, `params.lock`, `layout.conf`. The wrapper source stays in the open-mpc checkout. `vst/build/` is compiler output, including the patched wrapper, and is not committed.
-- `vst/skin_post.py` draws the Bench faceplate and sprites and groups the five Max Length buttons as one focus stop. Open MPC runs it after generating the layout and Q-Link maps. The state word, clocks, and status line use native Value labels.
+- `vst/skin_post.py` draws the Bench faceplate and sprites. The six Max Length keys and the three WAV Format keys each share a focus stop. The first Q-Link column holds length and transport. WAV Format uses the top Q-Link in the second column. The peak meter uses Open MPC's display-only filmstrip under the state word, and the clocks and status use native Value labels.
 - Parameter 0 is `pad`. The MPC host slams parameter 0 to the end of its range and back on insert and on STOP. `pad` ignores that. Do not put Length at index 0, and do not reorder `params.lock`.
-- `test/recorder_test.c` checks the minute table, the free-space rules, header rewrites, the cap, a card that fills up mid-take, and a writer that falls behind. `test/run.sh` also checks that the passthrough patch still matches this open-mpc wrapper.
+- `test/recorder_test.c` checks the minute table, RIFF limits, PCM packing and headers, format-aware free space, settings restore, the meter, the cap, and writer stops. `test/run.sh` also checks that the passthrough patch still matches this open-mpc wrapper.
 
 ## Build
 
@@ -64,14 +64,14 @@ Do not create a GitHub remote, push, or cut a release unless Johnny asks. When h
 ```
 "$MPC_VST/tools/release.py" --so vst/build/recorder.so \
     --skin "vst/build/skin/Stampman3000 - VST - Recorder" \
-    --entry vst/build/pluginlist-entry.xml --version X.Y.Z \
-    --about "Records the MPC master bus to a 24-bit stereo WAV." \
+    --entry vst/build/pluginlist-entry.xml --version 1.1.0 \
+    --about "Records the MPC master bus to a stereo WAV in 24, 16, or 8 bits." \
     --repo stampman3000-jpg/mpc-recorder --license GPL-3.0-only --id recorder \
     -o dist
-"$MPC_VST/tools/catalog_check.py" dist/Recorder-X.Y.Z-mpc-armv7.zip --catalog
+"$MPC_VST/tools/catalog_check.py" dist/Recorder-1.1.0-mpc-armv7.zip --catalog
 ```
 
-Repeat `release.py` for `vst/build/aarch64/recorder.so`. The catalogue reads `*-mpc-armv7.zip` unless the entry says otherwise. Keep the uid `Recr` (`52656372`) and the file name `recorder.so` fixed.
+Repeat `release.py` for `vst/build/aarch64/recorder.so` and check the aarch64 zip, or use `OPEN_MPC="$MPC_VST" python3 tools/ci_release_check.py` for both. The catalogue reads `*-mpc-armv7.zip` unless the entry says otherwise. Keep the uid `Recr` (`52656372`) and the file name `recorder.so` fixed.
 
 Never replace or delete a published release zip. A fix gets a new version beside the old one.
 

@@ -1,7 +1,7 @@
 {
   "params": [
     {"key": "pad", "name": "Pad", "min": 0, "max": 1, "default": 0, "legacy": true, "automatable": false},
-    {"key": "len", "name": "Max Length", "min": 0, "max": 4, "default": 1, "options": ["5 min", "10 min", "20 min", "30 min", "60 min"]},
+    {"key": "len", "name": "Max Length", "min": 0, "max": 5, "default": 1, "options": ["5 min", "10 min", "20 min", "30 min", "60 min", "2 hr"]},
     {"key": "arm", "name": "Arm", "min": 0, "max": 1, "default": 0},
     {"key": "rec", "name": "Record", "min": 0, "max": 1, "default": 0, "momentary": true},
     {"key": "stop", "name": "Stop", "min": 0, "max": 1, "default": 0, "momentary": true},
@@ -10,6 +10,10 @@
     {"key": "left", "name": "Left", "min": 0, "max": 1, "default": 0, "display": "string", "live": true, "automatable": false},
     {"key": "message", "name": "Message", "min": 0, "max": 1, "default": 0, "display": "string", "live": true, "automatable": false},
     {"key": "len_prev", "name": "Length Prev", "momentary": true, "step_of": "len", "step_delta": -1, "debounce_ms": 0},
-    {"key": "len_next", "name": "Length Next", "momentary": true, "step_of": "len", "step_delta": 1, "debounce_ms": 0}
+    {"key": "len_next", "name": "Length Next", "momentary": true, "step_of": "len", "step_delta": 1, "debounce_ms": 0},
+    {"key": "bits", "name": "WAV Format", "min": 0, "max": 2, "default": 0, "options": ["24-bit", "16-bit", "8-bit"]},
+    {"key": "bits_prev", "name": "Format Prev", "momentary": true, "step_of": "bits", "step_delta": -1, "debounce_ms": 0},
+    {"key": "bits_next", "name": "Format Next", "momentary": true, "step_of": "bits", "step_delta": 1, "debounce_ms": 0},
+    {"key": "meter", "name": "Input Meter", "min": 0, "max": 1, "default": 0, "live": true, "automatable": false}
   ]
 }

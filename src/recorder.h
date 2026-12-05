@@ -1,4 +1,4 @@
-/* Stereo master recorder. The audio thread only copies samples into a ring.
+/* Stereo master recorder. The audio thread meters samples and packs a ring.
  * Folder finding, timestamped names, and the 24-bit WAV header follow
  * Tributary's capture writer (src/capture.c in mpc-tributary).
  * Copyright (C) 2026 Stampman3000
@@ -13,7 +13,7 @@
 
 #define REC_RING_FRAMES 262144u
 #define REC_MARGIN_BYTES (64LL * 1024 * 1024)
-#define REC_MAX_WAV_FRAMES ((0xffffffffu - 36u) / 6u)
+#define REC_MAX_FRAME_BYTES 6u
 
 enum {
     REC_MODE_IDLE = 0,
@@ -46,10 +46,10 @@ enum {
 
 typedef struct rec rec_t;
 
-/* Length knob: 0..4 is 5, 10, 20, 30, 60 minutes. Out of range clamps. */
+/* Length knob: 0..5 is 5, 10, 20, 30, 60, 120 minutes. Out of range clamps. */
 int rec_minutes(int index);
 long long rec_cap_frames(int minutes, int rate);
-long long rec_file_bytes(long long frames);
+long long rec_file_bytes(long long frames, unsigned bits);
 
 /* free_bytes < 0 means the check itself failed.
  * Start needs room for the whole file and still leave `margin` bytes.
@@ -59,12 +59,14 @@ int rec_space_should_stop(long long free_bytes, long long margin, long long next
 int rec_format_need(char *buf, int n, long long file_bytes, long long margin, long long free_bytes);
 int rec_format_clock(char *buf, int n, long long frames, int rate);
 
-void rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames);
-/* 0 when the 44 bytes are a PCM 24-bit stereo header for `expect_rate` (0 = any rate). */
-int rec_wav_check(const uint8_t hdr[44], uint32_t expect_rate, uint32_t *frames);
-void rec_pack_frame(uint8_t dst[6], float left, float right);
+/* Return 0 on success. Only 8-, 16-, and 24-bit stereo PCM are supported. */
+int rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames, unsigned bits);
+/* `expect_rate` of 0 accepts any rate. */
+int rec_wav_check(const uint8_t hdr[44], uint32_t expect_rate, unsigned bits, uint32_t *frames);
+/* The 8- and 16-bit paths use the caller's dither state. */
+void rec_pack_frame(uint8_t *dst, float left, float right, unsigned bits, uint32_t *dither);
 /* Rewrite the header so it matches `frames` already written after it, then fsync. */
-int rec_update_wav(FILE *f, uint32_t rate, uint32_t frames);
+int rec_update_wav(FILE *f, uint32_t rate, uint32_t frames, unsigned bits);
 
 rec_t *rec_create(const char *data_dir);
 void rec_destroy(rec_t *r);

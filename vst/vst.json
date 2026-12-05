@@ -2,7 +2,7 @@
   "name": "Recorder",
   "vendor": "Stampman3000",
   "uid": "Recr",
-  "version": 1000,
+  "version": 1100,
   "effect": true,
   "defines": {
     "HAS_DISPLAY_REV": 1,

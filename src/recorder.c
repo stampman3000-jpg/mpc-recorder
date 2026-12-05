@@ -2,12 +2,12 @@
 #define _GNU_SOURCE
 #endif
 #define _FILE_OFFSET_BITS 64
-/* Streams the master bus to a 24-bit stereo WAV.
+/* Streams the master bus to a stereo PCM WAV.
  *
- * The audio thread only packs samples into a ring. A side thread writes the
- * file in chunks and keeps the WAV header true, so a power cut leaves a file
- * that still plays. Folder finding, the timestamped name, and the header
- * bytes follow Tributary's capture writer (mpc-tributary src/capture.c).
+ * The audio thread meters the input and packs samples into a ring. A side
+ * thread writes the file in chunks and keeps the WAV header true, so a power cut
+ * leaves a file that still plays. Folder finding, the timestamped name, and the
+ * header bytes follow Tributary's capture writer (mpc-tributary src/capture.c).
  * A master take is minutes long, so it is not buffered in RAM the way a
  * Tributary bar take is.
  *
@@ -34,8 +34,15 @@
 
 #define REC_PATH 1024
 #define REC_CHUNK 2048u
+#define REC_MAX_WAV_DATA (UINT32_MAX - 36u)
+#define REC_METER_MAX 32767
 
-static const int k_minutes[5] = { 5, 10, 20, 30, 60 };
+static const int k_minutes[] = { 5, 10, 20, 30, 60, 120 };
+static const unsigned k_bits[] = { 24, 16, 8 };
+enum {
+    LEN_COUNT = sizeof k_minutes / sizeof k_minutes[0],
+    BITS_COUNT = sizeof k_bits / sizeof k_bits[0]
+};
 
 enum { WHY_NONE = 0, WHY_USER, WHY_CAP, WHY_SPACE, WHY_SLOW, WHY_DISK };
 
@@ -52,6 +59,9 @@ struct rec {
     atomic_int note;
     atomic_int len_index;
     atomic_int len_used;
+    atomic_int bits_index;
+    atomic_int bits_used;
+    atomic_int meter;
     atomic_int rate_now;
     atomic_int rec_rate;
     atomic_int in_audio;
@@ -68,9 +78,12 @@ struct rec {
     unsigned test_cap;
     unsigned header_every;
     unsigned ring_cap;
+    int meter_shown;
+    uint32_t dither;
     unsigned open_cap;
     int open_rate;
     int out_rate;
+    unsigned out_bits;
     unsigned every;
     unsigned last_header;
     unsigned wrote;
@@ -83,10 +96,14 @@ struct rec {
     char text[256];
 };
 
+static int clamp_index(long index, int count) {
+    if (index < 0) return 0;
+    if (index >= count) return count - 1;
+    return (int)index;
+}
+
 int rec_minutes(int index) {
-    if (index < 0) index = 0;
-    if (index > 4) index = 4;
-    return k_minutes[index];
+    return k_minutes[clamp_index(index, LEN_COUNT)];
 }
 
 long long rec_cap_frames(int minutes, int rate) {
@@ -94,10 +111,15 @@ long long rec_cap_frames(int minutes, int rate) {
     return (long long)minutes * 60LL * (long long)rate;
 }
 
-long long rec_file_bytes(long long frames) {
-    if (frames < 0) return -1;
-    if (frames > (9223372036854775807LL - 44) / 6) return -1;
-    return frames * 6 + 44;
+static unsigned frame_bytes_for_bits(unsigned bits) {
+    if (bits != 24 && bits != 16 && bits != 8) return 0;
+    return 2u * (bits / 8u);
+}
+
+long long rec_file_bytes(long long frames, unsigned bits) {
+    unsigned frame_bytes = frame_bytes_for_bits(bits);
+    if (!frame_bytes || frames < 0 || frames > (LLONG_MAX - 44) / frame_bytes) return -1;
+    return frames * frame_bytes + 44;
 }
 
 int rec_space_for_start(long long free_bytes, long long file_bytes, long long margin) {
@@ -139,6 +161,10 @@ int rec_format_clock(char *buf, int n, long long frames, int rate) {
     return snprintf(buf, (size_t)n, "%02lld:%02lld", min, sec);
 }
 
+static unsigned rd16(const uint8_t *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -150,10 +176,11 @@ static void wr32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
-void rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames) {
-    if (frames > REC_MAX_WAV_FRAMES) frames = REC_MAX_WAV_FRAMES;
-    uint32_t data = frames * 6u;
-    uint32_t byterate = rate * 6u;
+int rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames, unsigned bits) {
+    unsigned frame_bytes = frame_bytes_for_bits(bits);
+    if (!hdr || !frame_bytes || !rate || rate > UINT32_MAX / frame_bytes
+        || frames > REC_MAX_WAV_DATA / frame_bytes) return -1;
+    uint32_t data = frames * frame_bytes;
     memset(hdr, 0, 44);
     memcpy(hdr, "RIFF", 4);
     wr32(hdr + 4, 36u + data);
@@ -162,27 +189,29 @@ void rec_wav_header(uint8_t hdr[44], uint32_t rate, uint32_t frames) {
     hdr[20] = 1;
     hdr[22] = 2;
     wr32(hdr + 24, rate);
-    wr32(hdr + 28, byterate);
-    hdr[32] = 6;
-    hdr[34] = 24;
+    wr32(hdr + 28, rate * frame_bytes);
+    hdr[32] = (uint8_t)frame_bytes;
+    hdr[34] = (uint8_t)bits;
     memcpy(hdr + 36, "data", 4);
     wr32(hdr + 40, data);
+    return 0;
 }
 
-int rec_wav_check(const uint8_t hdr[44], uint32_t expect_rate, uint32_t *frames) {
+int rec_wav_check(const uint8_t hdr[44], uint32_t expect_rate, unsigned bits, uint32_t *frames) {
+    unsigned frame_bytes = frame_bytes_for_bits(bits);
     uint32_t rate, data, byterate;
-    if (!hdr) return -1;
+    if (!hdr || !frame_bytes) return -1;
     if (memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVEfmt ", 8) || memcmp(hdr + 36, "data", 4)) return -1;
-    if (hdr[16] != 16 || hdr[20] != 1 || hdr[22] != 2 || hdr[34] != 24) return -1;
-    if (hdr[32] != 6 || hdr[33] != 0) return -1;
+    if (rd32(hdr + 16) != 16 || rd16(hdr + 20) != 1 || rd16(hdr + 22) != 2) return -1;
+    if (rd16(hdr + 32) != frame_bytes || rd16(hdr + 34) != bits) return -1;
     rate = rd32(hdr + 24);
     data = rd32(hdr + 40);
     byterate = rd32(hdr + 28);
-    if (expect_rate && rate != expect_rate) return -1;
-    if (data % 6u || data > 0xffffffffu - 36u) return -1;
+    if (!rate || rate > UINT32_MAX / frame_bytes || (expect_rate && rate != expect_rate)) return -1;
+    if (data % frame_bytes || data > REC_MAX_WAV_DATA) return -1;
     if (rd32(hdr + 4) != 36u + data) return -1;
-    if (byterate != rate * 6u) return -1;
-    if (frames) *frames = data / 6u;
+    if (byterate != rate * frame_bytes) return -1;
+    if (frames) *frames = data / frame_bytes;
     return 0;
 }
 
@@ -204,19 +233,50 @@ static void put24(uint8_t *d, int32_t s) {
     d[2] = (uint8_t)(u >> 16);
 }
 
-void rec_pack_frame(uint8_t dst[6], float left, float right) {
-    put24(dst, f_to_s24(left));
-    put24(dst + 3, f_to_s24(right));
+static int dither_draw(uint32_t *state) {
+    *state = *state * 1664525u + 1013904223u;
+    return (int)(*state >> 16);
 }
 
-int rec_update_wav(FILE *f, uint32_t rate, uint32_t frames) {
+static int32_t quantise_dithered(float x, int scale, uint32_t *dither) {
+    /* Exact silence and clipped peaks keep their PCM codes. In between, the
+     * difference of two uniform draws is triangular noise in +/-1 LSB. */
+    if (x == 0.f || isnan(x)) return 0;
+    if (x >= 1.f) return scale - 1;
+    if (x <= -1.f) return -scale;
+    int a = dither_draw(dither);
+    int b = dither_draw(dither);
+    float noise = (a - b) * (1.f / 65536.f);
+    int32_t s = (int32_t)lrintf(x * scale + noise);
+    if (s >= scale) return scale - 1;
+    if (s < -scale) return -scale;
+    return s;
+}
+
+void rec_pack_frame(uint8_t *dst, float left, float right, unsigned bits, uint32_t *dither) {
+    if (bits == 24) {
+        put24(dst, f_to_s24(left));
+        put24(dst + 3, f_to_s24(right));
+    } else if (bits == 16) {
+        uint16_t l = (uint16_t)quantise_dithered(left, 32768, dither);
+        uint16_t r = (uint16_t)quantise_dithered(right, 32768, dither);
+        dst[0] = (uint8_t)l;
+        dst[1] = (uint8_t)(l >> 8);
+        dst[2] = (uint8_t)r;
+        dst[3] = (uint8_t)(r >> 8);
+    } else {
+        dst[0] = (uint8_t)(quantise_dithered(left, 128, dither) + 128);
+        dst[1] = (uint8_t)(quantise_dithered(right, 128, dither) + 128);
+    }
+}
+
+int rec_update_wav(FILE *f, uint32_t rate, uint32_t frames, unsigned bits) {
     uint8_t hdr[44];
-    if (!f) return -1;
-    rec_wav_header(hdr, rate, frames);
+    if (!f || rec_wav_header(hdr, rate, frames, bits) != 0) return -1;
     if (fflush(f) != 0) return -1;
     if (fseeko(f, 0, SEEK_SET) != 0) return -1;
     if (fwrite(hdr, 1, 44, f) != 44) return -1;
-    if (fseeko(f, (off_t)44 + (off_t)frames * 6, SEEK_SET) != 0) return -1;
+    if (fseeko(f, (off_t)rec_file_bytes(frames, bits), SEEK_SET) != 0) return -1;
     if (fflush(f) != 0) return -1;
     if (fsync(fileno(f)) != 0) return -1;
     return 0;
@@ -439,32 +499,30 @@ static unsigned ring_space(rec_t *r) {
     return r->ring_cap - used;
 }
 
-static void ring_copy_out(rec_t *r, unsigned rd, uint8_t *dst, unsigned n) {
+static void ring_copy_out(rec_t *r, unsigned rd, uint8_t *dst, unsigned n, unsigned frame_bytes) {
     unsigned cap = r->ring_cap;
     unsigned i0 = rd & ring_mask(r);
     unsigned first = cap - i0;
     if (first > n) first = n;
-    memcpy(dst, r->ring + (size_t)i0 * 6u, (size_t)first * 6u);
-    if (n > first) memcpy(dst + (size_t)first * 6u, r->ring, (size_t)(n - first) * 6u);
+    memcpy(dst, r->ring + (size_t)i0 * frame_bytes, (size_t)first * frame_bytes);
+    if (n > first) memcpy(dst + (size_t)first * frame_bytes, r->ring, (size_t)(n - first) * frame_bytes);
 }
 
-static void ring_copy_in(rec_t *r, unsigned w, const uint8_t *src, unsigned n) {
+static void ring_copy_in(rec_t *r, unsigned w, const uint8_t *src, unsigned n, unsigned frame_bytes) {
     unsigned cap = r->ring_cap;
     unsigned i0 = w & ring_mask(r);
     unsigned first = cap - i0;
     if (first > n) first = n;
-    memcpy(r->ring + (size_t)i0 * 6u, src, (size_t)first * 6u);
-    if (n > first) memcpy(r->ring, src + (size_t)first * 6u, (size_t)(n - first) * 6u);
+    memcpy(r->ring + (size_t)i0 * frame_bytes, src, (size_t)first * frame_bytes);
+    if (n > first) memcpy(r->ring, src + (size_t)first * frame_bytes, (size_t)(n - first) * frame_bytes);
 }
 
 static int write_some(rec_t *r, unsigned n) {
-    uint8_t tmp[6 * REC_CHUNK];
-    unsigned rd;
-    size_t got;
-    if (n > REC_CHUNK) n = REC_CHUNK;
-    rd = atomic_load_explicit(&r->rpos, memory_order_relaxed);
-    ring_copy_out(r, rd, tmp, n);
-    got = fwrite(tmp, 6, n, r->out);
+    uint8_t tmp[REC_MAX_FRAME_BYTES * REC_CHUNK];
+    unsigned frame_bytes = frame_bytes_for_bits(r->out_bits);
+    unsigned rd = atomic_load_explicit(&r->rpos, memory_order_relaxed);
+    ring_copy_out(r, rd, tmp, n, frame_bytes);
+    size_t got = fwrite(tmp, frame_bytes, n, r->out);
     if (got != n) {
         if (got > 0) {
             r->wrote += (unsigned)got;
@@ -483,6 +541,7 @@ static void ask_stop(rec_t *r, int why) {
     int expected = WHY_NONE;
     atomic_compare_exchange_strong_explicit(&r->why, &expected, why,
         memory_order_acq_rel, memory_order_relaxed);
+    /* Keep the producer gated through close. Record clears it for the next take. */
     atomic_store_explicit(&r->stopping, 1, memory_order_seq_cst);
 }
 
@@ -534,7 +593,6 @@ static void fail_open(rec_t *r, int note, const char *msg) {
     wait_audio_idle(r);
     pthread_mutex_lock(&r->mu);
     atomic_store_explicit(&r->need_open, 0, memory_order_relaxed);
-    atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
     atomic_store_explicit(&r->note, note, memory_order_relaxed);
     set_text_locked(r, msg);
     atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
@@ -545,7 +603,7 @@ static void fail_open(rec_t *r, int note, const char *msg) {
 static int open_take(rec_t *r) {
     char override[REC_PATH], drive[REC_PATH], dir[REC_PATH], path[REC_PATH];
     char msg[128];
-    unsigned cap, header_every;
+    unsigned cap, bits, header_every;
     int rate, space;
     long long fileb, margin, freeb;
     FILE *f = NULL;
@@ -555,6 +613,7 @@ static int open_take(rec_t *r) {
     snprintf(drive, sizeof drive, "%s", r->drive);
     cap = r->open_cap;
     rate = r->open_rate;
+    bits = k_bits[atomic_load_explicit(&r->bits_used, memory_order_relaxed)];
     header_every = r->header_every;
     margin = r->margin;
     pthread_mutex_unlock(&r->mu);
@@ -567,7 +626,7 @@ static int open_take(rec_t *r) {
         fail_open(r, REC_NOTE_NOFOLDER, "No folder");
         return -1;
     }
-    fileb = rec_file_bytes((long long)cap);
+    fileb = rec_file_bytes(cap, bits);
     freeb = free_bytes(r, dir);
     space = rec_space_for_start(freeb, fileb, margin);
     if (space != REC_SPACE_OK) {
@@ -583,7 +642,7 @@ static int open_take(rec_t *r) {
         fail_open(r, REC_NOTE_DISK, "Could not write");
         return -1;
     }
-    if (rec_update_wav(f, (uint32_t)rate, 0) != 0) {
+    if (rec_update_wav(f, (uint32_t)rate, 0, bits) != 0) {
         fclose(f);
         unlink(path);
         fail_open(r, REC_NOTE_DISK, "Could not write");
@@ -592,6 +651,7 @@ static int open_take(rec_t *r) {
 
     r->out = f;
     r->out_rate = rate;
+    r->out_bits = bits;
     r->every = header_every ? header_every : (unsigned)rate;
     if (r->every < 1) r->every = 1;
     r->last_header = 0;
@@ -621,7 +681,7 @@ static void finish(rec_t *r, int why) {
     int hdr_ok = 1;
     cfg_lock(r, NULL, &margin);
     if (r->out) {
-        if (wrote > 0) hdr_ok = rec_update_wav(r->out, (uint32_t)r->out_rate, wrote) == 0;
+        if (wrote > 0) hdr_ok = rec_update_wav(r->out, (uint32_t)r->out_rate, wrote, r->out_bits) == 0;
         fclose(r->out);
         r->out = NULL;
     }
@@ -675,7 +735,6 @@ static void finish(rec_t *r, int why) {
     atomic_store_explicit(&r->armed, 0, memory_order_relaxed);
     atomic_store_explicit(&r->note, note, memory_order_relaxed);
     atomic_store_explicit(&r->need_open, 0, memory_order_relaxed);
-    atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
     set_text_locked(r, msg);
     atomic_store_explicit(&r->mode, mode, memory_order_release);
     bump(r);
@@ -728,31 +787,26 @@ static void *writer_main(void *arg) {
             continue;
         }
         stop = atomic_load_explicit(&r->stopping, memory_order_seq_cst);
-        if (stop) {
-            if (atomic_load_explicit(&r->in_audio, memory_order_seq_cst) > 0) {
-                sleep_ms_tiny(1);
-                continue;
-            }
-            why = atomic_load_explicit(&r->why, memory_order_acquire);
-            if (why == WHY_SPACE || why == WHY_DISK) {
-                finish(r, why);
-                continue;
-            }
-            n = ring_used(r);
-            if (n) {
-                if (n > REC_CHUNK) n = REC_CHUNK;
-                if (write_some(r, n) != 0) finish(r, WHY_DISK);
-                continue;
-            }
-            finish(r, why ? why : WHY_USER);
+        if (stop && atomic_load_explicit(&r->in_audio, memory_order_seq_cst) > 0) {
+            sleep_ms_tiny(1);
             continue;
         }
         n = ring_used(r);
+        if (n > REC_CHUNK) n = REC_CHUNK;
+        if (stop) {
+            why = atomic_load_explicit(&r->why, memory_order_acquire);
+            if (!n || why == WHY_SPACE || why == WHY_DISK) {
+                finish(r, why ? why : WHY_USER);
+                continue;
+            }
+        }
         if (n || ++space_ticks >= 25) {
+            unsigned next_bytes = (n ? n : REC_CHUNK) * frame_bytes_for_bits(r->out_bits);
             space_ticks = 0;
             cfg_lock(r, NULL, &margin);
-            if (rec_space_should_stop(free_bytes(r, r->folder), margin, (long long)REC_CHUNK * 6)) {
-                ask_stop(r, WHY_SPACE);
+            if (rec_space_should_stop(free_bytes(r, r->folder), margin, next_bytes)) {
+                if (stop) finish(r, WHY_SPACE);
+                else ask_stop(r, WHY_SPACE);
                 continue;
             }
         }
@@ -760,13 +814,13 @@ static void *writer_main(void *arg) {
             sleep_ms_tiny(2);
             continue;
         }
-        if (n > REC_CHUNK) n = REC_CHUNK;
         if (write_some(r, n) != 0) {
-            ask_stop(r, WHY_DISK);
+            if (stop) finish(r, WHY_DISK);
+            else ask_stop(r, WHY_DISK);
             continue;
         }
-        if (r->wrote - r->last_header >= r->every) {
-            if (rec_update_wav(r->out, (uint32_t)r->out_rate, r->wrote) != 0) {
+        if (!stop && r->wrote - r->last_header >= r->every) {
+            if (rec_update_wav(r->out, (uint32_t)r->out_rate, r->wrote, r->out_bits) != 0) {
                 ask_stop(r, WHY_DISK);
             } else {
                 r->last_header = r->wrote;
@@ -802,7 +856,7 @@ rec_t *rec_create(const char *data_dir) {
         free(r);
         return NULL;
     }
-    r->ring = calloc(REC_RING_FRAMES, 6u);
+    r->ring = calloc(REC_RING_FRAMES, REC_MAX_FRAME_BYTES);
     if (!r->ring) {
         pthread_mutex_destroy(&r->mu);
         free(r);
@@ -812,6 +866,7 @@ rec_t *rec_create(const char *data_dir) {
     r->fake_free = -1;
     r->ring_cap = REC_RING_FRAMES;
     atomic_store_explicit(&r->len_index, 1, memory_order_relaxed);
+    atomic_store_explicit(&r->bits_index, 0, memory_order_relaxed);
     atomic_store_explicit(&r->rate_now, 44100, memory_order_relaxed);
     atomic_store_explicit(&r->mode, REC_MODE_IDLE, memory_order_relaxed);
     rec_set_drive(r, data_dir);
@@ -895,8 +950,8 @@ int rec_arm(rec_t *r, int on) {
 }
 
 int rec_record(rec_t *r) {
-    int rate, minutes;
-    unsigned cap;
+    int rate, len, bits;
+    unsigned cap, max_frames;
     long long frames;
     if (!r) return -1;
     pthread_mutex_lock(&r->mu);
@@ -912,11 +967,13 @@ int rec_record(rec_t *r) {
         return -1;
     }
     rate = sane_rate(atomic_load_explicit(&r->rate_now, memory_order_relaxed));
-    minutes = rec_minutes(atomic_load_explicit(&r->len_index, memory_order_relaxed));
+    len = atomic_load_explicit(&r->len_index, memory_order_relaxed);
+    bits = atomic_load_explicit(&r->bits_index, memory_order_relaxed);
+    max_frames = REC_MAX_WAV_DATA / frame_bytes_for_bits(k_bits[bits]);
     cap = r->test_cap;
     if (!cap) {
-        frames = rec_cap_frames(minutes, rate);
-        if (frames < 1 || frames > (long long)REC_MAX_WAV_FRAMES) {
+        frames = rec_cap_frames(rec_minutes(len), rate);
+        if (frames < 1 || frames > max_frames) {
             atomic_store_explicit(&r->note, REC_NOTE_DISK, memory_order_relaxed);
             atomic_store_explicit(&r->mode, REC_MODE_ERROR, memory_order_release);
             set_text_locked(r, "Too long");
@@ -925,8 +982,8 @@ int rec_record(rec_t *r) {
             return -1;
         }
         cap = (unsigned)frames;
-    } else if (cap > REC_MAX_WAV_FRAMES) {
-        cap = REC_MAX_WAV_FRAMES;
+    } else if (cap > max_frames) {
+        cap = max_frames;
     }
     r->open_cap = cap;
     r->open_rate = rate;
@@ -936,7 +993,8 @@ int rec_record(rec_t *r) {
     atomic_store_explicit(&r->taken, 0, memory_order_relaxed);
     atomic_store_explicit(&r->committed, 0, memory_order_relaxed);
     atomic_store_explicit(&r->cap_frames, cap, memory_order_relaxed);
-    atomic_store_explicit(&r->len_used, atomic_load_explicit(&r->len_index, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&r->len_used, len, memory_order_relaxed);
+    atomic_store_explicit(&r->bits_used, bits, memory_order_relaxed);
     atomic_store_explicit(&r->why, WHY_NONE, memory_order_relaxed);
     atomic_store_explicit(&r->stopping, 0, memory_order_relaxed);
     atomic_store_explicit(&r->need_open, 1, memory_order_release);
@@ -962,10 +1020,36 @@ void rec_stop(rec_t *r) {
     pthread_mutex_unlock(&r->mu);
 }
 
+/* Like Tributary, the peak rises immediately and falls by 1/16 per block.
+ * Keep the hold for the filmstrip and bump the revision on visible steps. */
+static void note_meter(rec_t *r, const float *left, const float *right, int frames) {
+    const float *channels[] = {left, right};
+    float peak = 0.f;
+    for (int channel = 0; channel < 2; channel++) {
+        const float *samples = channels[channel];
+        if (!samples) continue;
+        for (int i = 0; i < frames; i++) {
+            float level = fabsf(samples[i]);
+            if (level > peak) peak = level;
+        }
+    }
+    int peak_level = peak >= 1.f ? REC_METER_MAX : (int)(peak * REC_METER_MAX);
+    int held = atomic_load_explicit(&r->meter, memory_order_relaxed);
+    int next = peak_level > held ? peak_level : held - (held >> 4);
+    atomic_store_explicit(&r->meter, next, memory_order_relaxed);
+    int shown = next * 100 / REC_METER_MAX;
+    if (shown != r->meter_shown) {
+        r->meter_shown = shown;
+        bump(r);
+    }
+}
+
 void rec_listen(rec_t *r, const float *left, const float *right, int frames, int rate) {
-    unsigned have, cap, room, space, n, w;
+    unsigned have, cap, room, space, n, w, bits, frame_bytes;
+    int take_rate;
     int hit_cap = 0, hit_slow = 0;
     if (!r || frames < 1) return;
+    note_meter(r, left, right, frames);
     if (atomic_load_explicit(&r->mode, memory_order_acquire) != REC_MODE_REC) {
         if (rate >= 8000 && rate <= 192000)
             atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
@@ -977,14 +1061,12 @@ void rec_listen(rec_t *r, const float *left, const float *right, int frames, int
         atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
         return;
     }
-    if (rate >= 8000 && rate <= 192000) {
-        int cur = atomic_load_explicit(&r->rec_rate, memory_order_relaxed);
-        if (cur >= 8000 && rate != cur) {
-            atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
-            ask_stop(r, WHY_USER);
-            atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
-            return;
-        }
+    take_rate = atomic_load_explicit(&r->rec_rate, memory_order_relaxed);
+    if (rate >= 8000 && rate <= 192000 && rate != take_rate) {
+        atomic_store_explicit(&r->rate_now, rate, memory_order_relaxed);
+        ask_stop(r, WHY_USER);
+        atomic_fetch_sub_explicit(&r->in_audio, 1, memory_order_release);
+        return;
     }
     have = atomic_load_explicit(&r->taken, memory_order_relaxed);
     cap = atomic_load_explicit(&r->cap_frames, memory_order_relaxed);
@@ -1003,24 +1085,29 @@ void rec_listen(rec_t *r, const float *left, const float *right, int frames, int
         frames = (int)space;
         hit_slow = 1;
     }
+    bits = k_bits[atomic_load_explicit(&r->bits_used, memory_order_relaxed)];
+    frame_bytes = frame_bytes_for_bits(bits);
     w = atomic_load_explicit(&r->wpos, memory_order_relaxed);
     n = 0;
     while (n < (unsigned)frames) {
         unsigned step = (unsigned)frames - n;
-        uint8_t tmp[6 * 128];
+        uint8_t tmp[REC_MAX_FRAME_BYTES * 128];
         unsigned i;
         if (step > 128) step = 128;
         for (i = 0; i < step; i++) {
             float l = left ? left[n + i] : 0.f;
             float rr = right ? right[n + i] : 0.f;
-            rec_pack_frame(tmp + (size_t)i * 6u, l, rr);
+            rec_pack_frame(tmp + (size_t)i * frame_bytes, l, rr, bits, &r->dither);
         }
-        ring_copy_in(r, w + n, tmp, step);
+        ring_copy_in(r, w + n, tmp, step, frame_bytes);
         n += step;
     }
     if (n) {
+        unsigned taken = have + n;
         atomic_store_explicit(&r->wpos, w + n, memory_order_release);
-        atomic_store_explicit(&r->taken, have + n, memory_order_release);
+        atomic_store_explicit(&r->taken, taken, memory_order_release);
+        if (taken / take_rate != have / take_rate || (cap - taken) / take_rate != (cap - have) / take_rate)
+            bump(r);
     }
     if (hit_slow) ask_stop(r, WHY_SLOW);
     else if (hit_cap || have + n >= cap) ask_stop(r, WHY_CAP);
@@ -1039,20 +1126,33 @@ static int key_is(const char *key, const char *name) {
     return key && name && strcmp(key, name) == 0;
 }
 
+static void set_options(rec_t *r, const char *len, const char *bits) {
+    pthread_mutex_lock(&r->mu);
+    if (atomic_load_explicit(&r->mode, memory_order_acquire) != REC_MODE_REC) {
+        int changed = 0;
+        if (len) {
+            int idx = clamp_index(strtol(len, NULL, 10), LEN_COUNT);
+            changed |= atomic_exchange_explicit(&r->len_index, idx, memory_order_relaxed) != idx;
+        }
+        if (bits) {
+            int idx = clamp_index(strtol(bits, NULL, 10), BITS_COUNT);
+            changed |= atomic_exchange_explicit(&r->bits_index, idx, memory_order_relaxed) != idx;
+        }
+        if (changed) bump(r);
+    }
+    pthread_mutex_unlock(&r->mu);
+}
+
 void rec_set_param(void *inst, const char *key, const char *val) {
     rec_t *r = inst;
-    int mode;
     if (!r || !key || !val) return;
-    mode = atomic_load_explicit(&r->mode, memory_order_acquire);
-    if (key_is(key, "pad")) return;
+    if (key_is(key, "pad") || key_is(key, "meter")) return;
     if (key_is(key, "len")) {
-        int idx;
-        if (mode == REC_MODE_REC) return;
-        idx = atoi(val);
-        if (idx < 0) idx = 0;
-        if (idx > 4) idx = 4;
-        atomic_store_explicit(&r->len_index, idx, memory_order_relaxed);
-        bump(r);
+        set_options(r, val, NULL);
+        return;
+    }
+    if (key_is(key, "bits")) {
+        set_options(r, NULL, val);
         return;
     }
     if (key_is(key, "arm")) {
@@ -1068,14 +1168,10 @@ void rec_set_param(void *inst, const char *key, const char *val) {
         return;
     }
     if (key_is(key, "state")) {
-        const char *p = strstr(val, "len=");
-        if (p && mode != REC_MODE_REC) {
-            int idx = atoi(p + 4);
-            if (idx < 0) idx = 0;
-            if (idx > 4) idx = 4;
-            atomic_store_explicit(&r->len_index, idx, memory_order_relaxed);
-            bump(r);
-        }
+        const char *len = strstr(val, "len=");
+        const char *bits = strstr(val, "bits=");
+        /* A chunk from 1.0.0 saved the length alone. */
+        if (len || bits) set_options(r, len ? len + 4 : NULL, bits ? bits + 5 : "0");
     }
 }
 
@@ -1090,6 +1186,12 @@ int rec_get_param(void *inst, const char *key, char *buf, int n) {
         idx = mode == REC_MODE_REC
             ? atomic_load_explicit(&r->len_used, memory_order_relaxed)
             : atomic_load_explicit(&r->len_index, memory_order_relaxed);
+        return snprintf(buf, (size_t)n, "%d", idx);
+    }
+    if (key_is(key, "bits")) {
+        idx = mode == REC_MODE_REC
+            ? atomic_load_explicit(&r->bits_used, memory_order_relaxed)
+            : atomic_load_explicit(&r->bits_index, memory_order_relaxed);
         return snprintf(buf, (size_t)n, "%d", idx);
     }
     if (key_is(key, "arm"))
@@ -1129,13 +1231,18 @@ int rec_get_param(void *inst, const char *key, char *buf, int n) {
         copy_text(r, buf, n);
         return (int)strlen(buf) > 0 ? (int)strlen(buf) : 1;
     }
+    if (key_is(key, "meter")) {
+        int held = atomic_load_explicit(&r->meter, memory_order_relaxed);
+        return snprintf(buf, (size_t)n, "%.4f", held / (double)REC_METER_MAX);
+    }
     if (key_is(key, "display_rev"))
         return snprintf(buf, (size_t)n, "%u", atomic_load_explicit(&r->rev, memory_order_acquire));
     if (key_is(key, "state")) {
-        idx = mode == REC_MODE_REC
-            ? atomic_load_explicit(&r->len_used, memory_order_relaxed)
-            : atomic_load_explicit(&r->len_index, memory_order_relaxed);
-        return snprintf(buf, (size_t)n, "len=%d\n", idx);
+        pthread_mutex_lock(&r->mu);
+        int len = atomic_load_explicit(&r->len_index, memory_order_relaxed);
+        int bits = atomic_load_explicit(&r->bits_index, memory_order_relaxed);
+        pthread_mutex_unlock(&r->mu);
+        return snprintf(buf, (size_t)n, "len=%d\nbits=%d\n", len, bits);
     }
     return 0;
 }

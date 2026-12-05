@@ -17,6 +17,7 @@ SIZE = (1280, 628)
 SCALE = 2
 FOCUS_MARGIN = 4
 SELECTOR = (47, 501, 632, 97)
+FORMAT = (923, 453, 310, 46)
 ARM_FLAG = (59, 114, 35, 211)
 INK = "#283229"
 DIM_INK = "#505548"
@@ -93,7 +94,7 @@ def faceplate(detents):
     p.line([(18, 611), (1246, 611)], "#cfbfa0")
 
     p.label("RECORDER", 46, 42, 43, INK, track=3.5)
-    p.label("MASTER BUS  /  24-BIT STEREO WAV", 1233, 42, 22, DIM_INK, track=1.4, align="right")
+    p.label("MASTER BUS  /  STEREO WAV", 1233, 42, 22, DIM_INK, track=1.4, align="right")
     p.line([(47, 75), (1233, 75)], "#a46242", 2)
     p.line([(47, 80), (1233, 80)], "#b2a487")
 
@@ -103,6 +104,7 @@ def faceplate(detents):
     p.line([(54, 334), (1226, 334)], "#8c846b")
     p.label("STATE", 112, 140, 22, "#e6dfc7", track=1.4)
     p.line([(112, 163), (403, 163)], "#77816b")
+    p.label("INPUT", 112, 306, 18, "#e6dfc7", track=1.1)
 
     p.box((424, 110, 1224, 326), "#171e15", "#77806a", radius=5)
     p.box((429, 116, 1219, 321), "#bfc89c", "#adb989", radius=3)
@@ -119,7 +121,7 @@ def faceplate(detents):
 
     p.line([(47, 449), (1233, 449)], "#91886f")
     p.label("MAX LENGTH", 47, 476, 22, INK, track=1.4)
-    p.label("MINUTES", 678, 476, 22, DIM_INK, track=1.4, align="right")
+    p.label("MINUTES / HOURS", 678, 476, 22, DIM_INK, track=1.4, align="right")
     x, y, w, h = SELECTOR
     p.box((x, y, x + w, y + h), "#aca185", "#817864", radius=4)
     p.box((53, 514, 673, 591), "#908770", "#786f5b", radius=3)
@@ -129,6 +131,9 @@ def faceplate(detents):
         tick = x + w // 2
         p.line([(tick, 505), (tick, 514)], "#5c5d4c", 2)
         p.line([(tick + 2, 505), (tick + 2, 514)], "#cfbe9c")
+    p.label("WAV FORMAT", 700, 476, 22, INK, track=1.4)
+    x, y, w, h = FORMAT
+    p.box((x, y, x + w, y + h), "#aca185", "#817864", radius=4)
     return p.render().convert("RGB")
 
 
@@ -150,10 +155,10 @@ def molded_key(size, face, seed, inset):
     return p
 
 
-def length_key(size, minutes, selected):
+def choice_key(size, label, selected, text_size):
     p = molded_key(size, "#323c2d" if selected else "#f0e5cb", 19, inset=4)
     w, h = size
-    p.label(minutes, w / 2, h / 2, 35, "#f9eece" if selected else INK, align="center")
+    p.label(label, w / 2, (h - 6) / 2, text_size, "#f9eece" if selected else INK, align="center")
     if selected:
         p.line([(16, h - 11), (w - 16, h - 11)], "#e0b271", 3)
     return p.render()
@@ -190,6 +195,23 @@ def flag_strip():
             p.line([(6, y + 9), (29, y)], groove, 2)
             p.line([(6, y + 11), (29, y + 2)], lip)
         strip.paste(p.render(), (0, index * h))
+    return strip
+
+
+def meter_strip(size, frames):
+    w, h = size
+    segments = 16
+    pitch = (w - 10) / segments
+    strip = Image.new("RGBA", (w, h * frames))
+    for frame in range(frames):
+        p = Art(size)
+        p.box((0, 0, w - 1, h - 1), "#222b22", "#77816b", radius=3)
+        lit = round(frame * segments / (frames - 1))
+        for i in range(segments):
+            x = 5 + i * pitch
+            color = "#b7c884" if i < 12 else "#dfb272" if i < 14 else "#ce7053"
+            p.box((x, 5, x + pitch - 3, h - 6), color if i < lit else "#4d5947", radius=1)
+        strip.paste(p.render(), (0, frame * h))
     return strip
 
 
@@ -241,35 +263,54 @@ def finish_skin(folder):
         binding = {"key": "Data", "value": f"Parameter {index[key]}"}
         return [c for c in deck if binding in c["handle remapping"]["map"]]
 
-    options = params[index["len"]]["options"]
-    tiles = controls("len")
-    detents = [rect(tile) for tile in tiles]
     background = deck[0]["componentData"]["data"]["image"]
-    faceplate(detents).save(skin / background)
+    faceplate([rect(tile) for tile in controls("len")]).save(skin / background)
 
-    # Keep Open MPC's radio buttons on param 1. Expose their plate as one focus stop.
-    gx, gy, gw, gh = bounds_with_margin(SELECTOR)
-    first_type = tiles[0]["componentData"]["type"]
-    selector = by_type[first_type].copy()
-    selector["componentsData"] = [focus(gw, gh)]
-    obsolete = set()
-    for tile, option, (x, y, w, h) in zip(tiles, options, detents, strict=True):
-        kind = tile["componentData"]["type"]
-        obsolete.add(kind)
-        button, = by_type[kind]["componentsData"]
-        data = button["componentData"]["data"]
-        for field, selected in (("offImage", False), ("onImage", True)):
-            length_key((w, h), option.split()[0], selected).save(skin / data[field])
-        set_rect(button, (x - gx, y - gy, w, h))
-        selector["componentsData"].append(button)
-    selector_name = "Recorder Max Length"
-    definitions[:] = [d for d in definitions if d["key"] not in obsolete]
-    definitions.insert(0, {"key": selector_name, "value": selector})
-    deck[:] = [c for c in deck if c not in tiles[1:]]
-    tiles[0]["componentData"].update(name="Max Length", type=selector_name)
-    set_rect(tiles[0], (gx, gy, gw, gh))
-    length_handle = f"Parameter {index['len']}"
-    page["replacementStrings"] = [{"key": length_handle, "value": options}]
+    # Keep the radio buttons and their bindings. Each selector takes one focus stop.
+    page["replacementStrings"] = []
+    for key, name, plate, text_size in (("len", "Max Length", SELECTOR, 35),
+                                        ("bits", "WAV Format", FORMAT, 23)):
+        options = params[index[key]]["options"]
+        tiles = controls(key)
+        gx, gy, gw, gh = bounds_with_margin(plate)
+        first_type = tiles[0]["componentData"]["type"]
+        selector = by_type[first_type].copy()
+        selector["componentsData"] = [focus(gw, gh)]
+        obsolete = set()
+        for tile, option in zip(tiles, options, strict=True):
+            x, y, w, h = rect(tile)
+            kind = tile["componentData"]["type"]
+            obsolete.add(kind)
+            button, = by_type[kind]["componentsData"]
+            data = button["componentData"]["data"]
+            label = option.removesuffix(" min").upper()
+            for field, selected in (("offImage", False), ("onImage", True)):
+                choice_key((w, h), label, selected, text_size).save(skin / data[field])
+            set_rect(button, (x - gx, y - gy, w, h))
+            selector["componentsData"].append(button)
+        selector_name = f"Recorder {name}"
+        definitions[:] = [d for d in definitions if d["key"] not in obsolete]
+        definitions.insert(0, {"key": selector_name, "value": selector})
+        deck[:] = [c for c in deck if c not in tiles[1:]]
+        tiles[0]["componentData"].update(name=name, type=selector_name)
+        set_rect(tiles[0], (gx, gy, gw, gh))
+        page["replacementStrings"].append({"key": f"Parameter {index[key]}", "value": options})
+
+    meter, = controls("meter")
+    meter_type = meter["componentData"]["type"]
+    meter_definition = next(d for d in definitions if d["key"] == meter_type)
+    meter_definition["key"] = meter["componentData"]["type"] = "Recorder Input Meter"
+    w, h = rect(meter)[2:]
+    strip_file = "recorder-input-meter.png"
+    frames = 32
+    # Use Open MPC's display-only meter component. The Bench renderer has no
+    # image input for layout meters, so supply its filmstrip at this stage.
+    meter_definition["value"]["componentsData"] = [
+        entry("Meter", "Knob", {"version": 5, "knobType": "FilmStrip", "filmStrip": strip_file,
+                                "numFrames": frames, "invert": False, "dragOrientation": "Vertical",
+                                "handleName": "Data"}, (0, 0, w, h))
+    ]
+    meter_strip((w, h), frames).save(skin / strip_file)
 
     for key in ("arm", "rec", "stop"):
         control, = controls(key)
@@ -307,6 +348,14 @@ def finish_skin(folder):
     ui_version.text = "0.1.0.0"
     ET.indent(version, space="\t")
     version.write(version_path, encoding="utf-8", xml_declaration=True)
+
+    # Open MPC's generated list entry uses a fixed version. Match the skin's
+    # major and minor for the manual registration path in the release zips.
+    list_path = folder.parents[1] / "pluginlist-entry.xml"
+    plugin = ET.parse(list_path).getroot()
+    release_version = version.getroot().findtext("version")
+    plugin.set("version", ".".join(release_version.split(".")[:2]))
+    list_path.write_text(ET.tostring(plugin, encoding="unicode") + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
