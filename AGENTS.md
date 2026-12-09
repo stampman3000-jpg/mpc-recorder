@@ -1,5 +1,3 @@
-Global rules: also follow ~/agents/AGENTS.md (Johnny's shared rules for all agents).
-
 # Agents
 
 For the next agent. Stampman3000 is a hobby builder. Explain in plain language, and keep a change small enough that he can hear it on the MPC. The README is the page for people. This file is the map and the rules.
@@ -8,7 +6,7 @@ For the next agent. Stampman3000 is a hobby builder. Explain in plain language, 
 
 Recorder is a stereo insert effect. It is meant to sit on the MPC master bus. The mix passes through untouched, and Arm / Record / Stop write a stereo PCM WAV at the session sample rate. The format is 24-bit by default, with 16-bit and 8-bit options. Max Length is 5, 10, 20, 30, or 60 minutes, or 2 hours. The default is 10 minutes. The take stops at the cap, or earlier if the card would drop below a 64 MB margin. Record refuses a length and format that would exceed the classic WAV 4 GiB limit.
 
-Recorder 1.0.0 passed hardware takes on a Gen 1 MPC One (armv7), OS 3.10.1.12. Gen 2 (aarch64) is packaged and untested on hardware. Recorder 1.1.0 is awaiting a hardware pass. `tested.json` records completed device tests.
+Recorder 1.0.0 and 1.1.0 both passed hardware takes on a Gen1 MPC One running OS 3.10.1.12. Gen2 (aarch64) is packaged and hardware testing is pending. Record completed device runs in `tested.json`.
 
 ## Where the code is
 
@@ -59,26 +57,24 @@ CI runs the host checks and builds both targets before `python3 tools/ci_release
 
 ## Release
 
-Do not create a GitHub remote, push, or cut a release unless Johnny asks. When he does, catalogue zips go through the open-mpc checkout:
+Before packaging, check the staged Sounds-tab tile at `Plugin Skins/browser_images/soundsmode.png` for a current 270 × 110 PNG. Generate and commit a matching tile change if the tile is missing or stale. Check that it ends up in both zips. Handle tile-only fixes with the next release that needs them.
 
-```
-"$MPC_VST/tools/release.py" --so vst/build/recorder.so \
-    --skin "vst/build/skin/Stampman3000 - VST - Recorder" \
-    --entry vst/build/pluginlist-entry.xml --version 1.1.0 \
-    --about "Records the MPC master bus to a stereo WAV in 24, 16, or 8 bits." \
-    --repo stampman3000-jpg/mpc-recorder --license GPL-3.0-only --id recorder \
-    -o dist
-"$MPC_VST/tools/catalog_check.py" dist/Recorder-1.1.0-mpc-armv7.zip --catalog
+After building both architectures, run the same local pack and check as CI.
+
+```sh
+OPEN_MPC="$MPC_VST" python3 tools/ci_release_check.py
 ```
 
-Repeat `release.py` for `vst/build/aarch64/recorder.so` and check the aarch64 zip, or use `OPEN_MPC="$MPC_VST" python3 tools/ci_release_check.py` for both. The catalogue reads `*-mpc-armv7.zip` unless the entry says otherwise. Keep the uid `Recr` (`52656372`) and the file name `recorder.so` fixed.
+This uses Open MPC's `tools/release.py` and `tools/catalog_check.py`. Keep UID `Recr` (`52656372`) and the filename `recorder.so` fixed. Use `pluginList-arm-64bit` for Gen2 legacy registration.
 
-Never replace or delete a published release zip. A fix gets a new version beside the old one.
+For folder-only MPC deploy zips, use the built portable folders. Make one zip with just `file32` for Gen1 and one with just `file64` for Gen2. Keep the numeric `X.Y.Z` and four-character UID in `plugin.json` and exclude `.sh` files and `.DS_Store`.
+
+Keep the source and build flags public and tag the exact build commit for an approved release. Keep published zips intact. A fix gets a new version beside the old one.
 
 ## Rules
 
 - Run builds, tests, file edits, local git commits, and local Docker without asking.
-- Stop and ask before touching the MPC (ssh, scp, deploy, addin install), git push, creating or changing remotes, GitHub releases, opening pull requests, or anything public.
+- Stop and ask before touching the MPC (ssh, scp, deploy, addin install), git push, creating or changing remotes, tags, GitHub releases, opening pull requests, or anything public.
 - Git commits are `Stampman3000 <stampman3000@gmail.com>`. Do not put a home address or a personal email in the repo. The GPL text's FSF address stays; it is the licence.
 - Never commit `vst/build/`, `dist/`, binaries, zips, or `.so` files.
 - Do not reorder parameters. Append only, and keep `vst/params.lock`.

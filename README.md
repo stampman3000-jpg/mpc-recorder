@@ -1,18 +1,16 @@
 # Recorder
 
+Put Recorder on the MPC master to print a stereo WAV while the full-float mix passes through untouched.
+
 [![CI](https://github.com/stampman3000-jpg/mpc-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/stampman3000-jpg/mpc-recorder/actions/workflows/ci.yml)
 
 ![Recorder 1.0.0](screenshots/recorder.png)
 
-A stereo master recorder for Akai MPC standalone. Put it on the main bus as an insert. The mix goes through untouched, and Record writes a stereo PCM WAV at the session sample rate. The default is 24-bit.
+The picture shows the 1.0.0 deck during a take. Recorder writes at the session sample rate and defaults to 24-bit stereo PCM.
 
-It is free software under GPL-3.0-only. See `LICENSE`.
+## Compatibility
 
-The picture shows the Recorder 1.0.0 skin rendered offline during a take.
-
-## Tested
-
-- Recorder 1.1.0 was tested on a Gen 1 MPC One (armv7) running MPC OS 3.10.1.12: the input meter moves while idle, the 2 HR length reads 120:00, and short 16-bit and 8-bit takes play back. Recorder 1.0.0 was tested there too. See `tested.json`.
+- Recorder **1.1.0** was tested on a Gen1 **MPC One running MPC OS 3.10.1.12**. The meter moves while idle, the 2 HR length reads 120:00, and short 16-bit and 8-bit takes play back. Recorder 1.0.0 was tested there too. [Hardware test log](tested.json)
 - Gen 2 (aarch64) is built and packaged but has **not** been run on hardware. Reports are welcome.
 - Other Gen 1 machines (Live, Live II, X, Key 61) use the same armv7 build and are untested.
 - Needs MPC OS 3.x. There is no OS 2.x build.
@@ -41,42 +39,15 @@ The name looks like `Recorder_20261202-201530.wav`. A second take in the same se
 
 ## Install
 
-These steps are for an MPC One (32-bit) on OS 3.10, with the card mounted as `/media/EOS_DIGITAL`. They copy the plugin in. They do not restart the MPC. Run them only when you mean to.
+Find Recorder in the OpenMPC Plugin Manager or download **1.1.0**. [Recorder catalogue page](https://open-mpc.github.io/p/recorder.html) · [Plugin Manager setup](https://open-mpc.github.io/install.html) · [Recorder 1.1.0](https://github.com/stampman3000-jpg/mpc-recorder/releases/tag/v1.1.0)
 
-Choose `Recorder-<version>-mpc-armv7.zip` for a Gen 1 (MPC One, Live, Live II, X, Key 61, Force) or `Recorder-<version>-mpc-aarch64.zip` for a Gen 2. Published builds are available on the [Releases page](https://github.com/stampman3000-jpg/mpc-recorder/releases) and through the Open MPC Plugin Manager.
+You can also copy it by hand on **MPC OS 3.10.1 or later**.
 
-1. Unzip it. The plugin folder is `portable/Stampman3000 - VST - Recorder`.
-2. Copy that folder to `VST2 Plugins` at the root of the SD card, USB stick, or internal drive.
-3. On the MPC, turn on **Preferences → Enhancements → External Plugin Support** if it is not already on.
-4. Load **Recorder** from **External VST Plugins → Stampman3000**, and insert it on the master.
+1. Unzip `Recorder-1.1.0-mpc-armv7.zip` for **Gen1** or `Recorder-1.1.0-mpc-aarch64.zip` for **Gen2**.
+2. Copy the whole `portable/Stampman3000 - VST - Recorder` folder into `VST2 Plugins` at the root of your drive. Turn on **Enable Enhancements** and **External Plugin Support** in **Preferences → Enhancements**.
+3. Load **Recorder** from **External VST Plugins → Stampman3000** and insert it on the master.
 
-A hand copy of a local build, over SSH, for the One:
-
-```
-ssh root@<MPC> "mkdir -p '/media/EOS_DIGITAL/VST2 Plugins/Stampman3000 - VST - Recorder'"
-scp -O vst/build/recorder.so "root@<MPC>:/media/EOS_DIGITAL/VST2 Plugins/Stampman3000 - VST - Recorder/recorder.so.new"
-ssh root@<MPC> "cd '/media/EOS_DIGITAL/VST2 Plugins/Stampman3000 - VST - Recorder' && mv recorder.so.new recorder.so && md5sum recorder.so"
-tar -C vst/build/skin -cf - "Stampman3000 - VST - Recorder" | ssh root@<MPC> "tar -C '/media/EOS_DIGITAL/VST2 Plugins' -xf -"
-```
-
-Gen2 uses `vst/build/aarch64/recorder.so` and `pluginList-arm-64bit` if you still register by hand. The One uses `pluginList-arm`. OS 3.10.1 lists a folder that contains `plugin.json` without a hand edit. The zip from `tools/release.py` includes that file. A raw `vst/build` skin does not, until it is packed.
-
-If the browser does not show it, back up `MPC.settings` and add the `PLUGIN` line to the existing list for your MPC. Use the actual path to the installed `recorder.so`.
-
-```xml
-<VALUE name="pluginList-arm">
-  <KNOWNPLUGINS>
-    <PLUGIN name="Recorder" descriptiveName="Recorder" format="VST" category="Effect" manufacturer="Stampman3000" version="1.1" file="/media/EOS_DIGITAL/VST2 Plugins/Stampman3000 - VST - Recorder/recorder.so" uid="52656372" isInstrument="0" fileTime="0" infoUpdateTime="0" numInputs="2" numOutputs="2" isShell="0"/>
-  </KNOWNPLUGINS>
-</VALUE>
-<VALUE name="pluginList-arm-64bit">
-  <KNOWNPLUGINS>
-    <PLUGIN name="Recorder" descriptiveName="Recorder" format="VST" category="Effect" manufacturer="Stampman3000" version="1.1" file="/media/EOS_DIGITAL/VST2 Plugins/Stampman3000 - VST - Recorder/recorder.so" uid="52656372" isInstrument="0" fileTime="0" infoUpdateTime="0" numInputs="2" numOutputs="2" isShell="0"/>
-  </KNOWNPLUGINS>
-</VALUE>
-```
-
-A new line needs one MPC restart.
+For the legacy MPC OS 3.x installer, use `INSTALL.md` in the archive.
 
 ## On the screen
 
@@ -105,18 +76,11 @@ Outputs, not committed:
 - `vst/build/recorder.so` — armv7, `pluginList-arm`
 - `vst/build/aarch64/recorder.so` — aarch64, `pluginList-arm-64bit`
 
-Pack a zip the catalogue tools understand (this does not upload anything):
+After building, pack and validate both catalogue zips locally.
 
+```sh
+OPEN_MPC="$MPC_VST" python3 tools/ci_release_check.py
 ```
-"$MPC_VST/tools/release.py" --so vst/build/recorder.so \
-  --skin "vst/build/skin/Stampman3000 - VST - Recorder" \
-  --entry vst/build/pluginlist-entry.xml --version 1.1.0 \
-  --about "Records the MPC master bus to a stereo WAV in 24, 16, or 8 bits." \
-  --repo stampman3000-jpg/mpc-recorder --license GPL-3.0-only --id recorder \
-  -o dist
-```
-
-Use `--so vst/build/aarch64/recorder.so` for the Gen 2 zip. The tool reads the architecture from the `.so`. For both zips and catalogue checks in one step, run `OPEN_MPC="$MPC_VST" python3 tools/ci_release_check.py` after the build.
 
 See the [Recorder 1.1.0 release notes](docs/Recorder-1.1.0.md) for the PCM formats and size limits.
 
@@ -126,4 +90,12 @@ See the [Recorder 1.1.0 release notes](docs/Recorder-1.1.0.md) for the PCM forma
 - The folder rules, timestamped file names, WAV header, and peak meter follow Tributary, also by Stampman3000, GPL-3.0-only. Recorder streams takes through a fixed-size ring so long recordings fit in memory. [Tributary](https://github.com/stampman3000-jpg/mpc-tributary)
 - Wrapper, skin tools, and the plugin list: [Open MPC](https://github.com/open-mpc/mpc-vst-plugins), MIT. The compiled plugin includes its VST2 wrapper, so its notice is in [NOTICE.md](NOTICE.md).
 
-☕ If this saves you time, you can [buy me a coffee](https://paypal.me/johnnybarter1).
+Recorder is GPL-3.0-only. [Licence](LICENSE)
+
+If Recorder saves you a take, you can [buy me a coffee](https://paypal.me/johnnybarter1).
+
+## More from Stampman3000
+
+- **Instruments** — [Twenty](https://github.com/stampman3000-jpg/twenty) ([catalogue](https://open-mpc.github.io/p/twenty.html)), [Phase](https://github.com/stampman3000-jpg/phase) ([catalogue](https://open-mpc.github.io/p/phase.html)), [OP3000](https://github.com/stampman3000-jpg/op3000) ([catalogue](https://open-mpc.github.io/p/op3000.html)), [Sidboy](https://github.com/stampman3000-jpg/sidboy) ([catalogue](https://open-mpc.github.io/p/sidboy.html)), [Resonator](https://github.com/stampman3000-jpg/mpc-resonator) ([catalogue](https://open-mpc.github.io/p/resonator.html))
+- **Effects and recording** — [Twenty FX](https://github.com/stampman3000-jpg/twenty) ([catalogue](https://open-mpc.github.io/p/twenty-fx.html)), [Voxman](https://github.com/stampman3000-jpg/voxman) ([catalogue](https://open-mpc.github.io/p/voxman.html)), [Voxboy](https://github.com/stampman3000-jpg/voxman) ([catalogue](https://open-mpc.github.io/p/voxboy.html)), [Tributary](https://github.com/stampman3000-jpg/mpc-tributary) ([catalogue](https://open-mpc.github.io/p/tributary.html)), [Stream](https://github.com/stampman3000-jpg/mpc-stream) ([catalogue](https://open-mpc.github.io/p/stream.html))
+- **Sequencing and clips** — [TrackBoy](https://github.com/stampman3000-jpg/trackboy) ([catalogue](https://open-mpc.github.io/p/trackboy.html)), [Groover](https://github.com/stampman3000-jpg/groover) ([catalogue](https://open-mpc.github.io/p/groover.html)), [MPC Clip Bridge](https://github.com/stampman3000-jpg/mpc-clip-bridge) ([catalogue](https://open-mpc.github.io/p/clip-bridge.html))
