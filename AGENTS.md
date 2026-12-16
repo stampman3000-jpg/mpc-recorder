@@ -57,7 +57,7 @@ CI runs the host checks and builds both targets before `python3 tools/ci_release
 
 ## Release
 
-Before packaging, check the staged Sounds-tab tile at `Plugin Skins/browser_images/soundsmode.png` for a current 270 × 110 PNG. Generate and commit a matching tile change if the tile is missing or stale. Check that it ends up in both zips. Handle tile-only fixes with the next release that needs them.
+Recorder 1.2.0 enlarges the WAV Format keys and Input meter. Recorder is an effect and uses the MPC's generic browser artwork.
 
 After building both architectures, run the same local pack and check as CI.
 

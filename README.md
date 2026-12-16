@@ -41,15 +41,17 @@ The name looks like `Recorder_20261202-201530.wav`. A second take in the same se
 
 Find Recorder in the OpenMPC Plugin Manager or download **1.1.0**. [Recorder catalogue page](https://open-mpc.github.io/p/recorder.html) · [Plugin Manager setup](https://open-mpc.github.io/install.html) · [Recorder 1.1.0](https://github.com/stampman3000-jpg/mpc-recorder/releases/tag/v1.1.0)
 
-You can also copy it by hand on **MPC OS 3.10.1 or later**.
+The local 1.2.0 build can also be copied by hand on **MPC OS 3.10.1 or later**.
 
-1. Unzip `Recorder-1.1.0-mpc-armv7.zip` for **Gen1** or `Recorder-1.1.0-mpc-aarch64.zip` for **Gen2**.
+1. Unzip `Recorder-1.2.0-mpc-armv7.zip` for **Gen1** or `Recorder-1.2.0-mpc-aarch64.zip` for **Gen2**.
 2. Copy the whole `portable/Stampman3000 - VST - Recorder` folder into `VST2 Plugins` at the root of your drive. Turn on **Enable Enhancements** and **External Plugin Support** in **Preferences → Enhancements**.
 3. Load **Recorder** from **External VST Plugins → Stampman3000** and insert it on the master.
 
 For the legacy MPC OS 3.x installer, use `INSTALL.md` in the archive.
 
 ## On the screen
+
+Recorder 1.2.0 enlarges the WAV Format keys, Input legend and peak meter on the Bench screen.
 
 Q-links, first column, top to bottom:
 

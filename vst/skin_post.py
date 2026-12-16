@@ -17,7 +17,7 @@ SIZE = (1280, 628)
 SCALE = 2
 FOCUS_MARGIN = 4
 SELECTOR = (47, 501, 632, 97)
-FORMAT = (923, 453, 310, 46)
+FORMAT = (923, 448, 310, 56)
 ARM_FLAG = (59, 114, 35, 211)
 INK = "#283229"
 DIM_INK = "#505548"
@@ -104,7 +104,7 @@ def faceplate(detents):
     p.line([(54, 334), (1226, 334)], "#8c846b")
     p.label("STATE", 112, 140, 22, "#e6dfc7", track=1.4)
     p.line([(112, 163), (403, 163)], "#77816b")
-    p.label("INPUT", 112, 306, 18, "#e6dfc7", track=1.1)
+    p.label("INPUT", 112, 306, 22, "#e6dfc7", track=1.1)
 
     p.box((424, 110, 1224, 326), "#171e15", "#77806a", radius=5)
     p.box((429, 116, 1219, 321), "#bfc89c", "#adb989", radius=3)
